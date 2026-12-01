@@ -1,0 +1,19 @@
+services:
+  model-svc:
+    image: ${CXO_MODELS_IMAGE:-cxo-diag-models:local}
+    build:
+      context: ../backend
+      dockerfile: Dockerfile.models
+    command: ["uvicorn", "app.modules.models.api:app", "--host", "0.0.0.0", "--port", "8001", "--workers", "1"]
+    environment:
+      CXO_MODEL_RUNTIME: "1"
+      CXO_MODEL_CACHE: /var/lib/cxo-models
+      DOCLING_CACHE_DIR: /var/lib/cxo-models/docling
+      HF_HOME: /var/lib/cxo-models/huggingface
+      XDG_CACHE_HOME: /var/lib/cxo-models/cache
+    volumes:
+      - type: bind
+        source: ${CXO_MODEL_CACHE:-/srv/cxo-diag/model-cache}
+        target: /var/lib/cxo-models
+        bind:
+          create_host_path: false

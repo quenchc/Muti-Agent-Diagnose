@@ -1,0 +1,122 @@
+name: cxo-diag
+
+x-backend: &backend
+  image: ${CXO_BACKEND_IMAGE:-cxo-diag-backend:local}
+  user: "${CXO_UID:-1000}:${CXO_GID:-1000}"
+  init: true
+
+x-data-mount: &data-mount
+  type: bind
+  source: ${CXO_DATA_DIR:-/srv/cxo-diag/data}
+  target: /var/lib/cxo-diag/files
+  bind:
+    create_host_path: false
+
+x-worker-env: &worker-env
+  CELERY_BROKER_URL: redis://redis:6379/0
+  CXO_DATA_PATH: /var/lib/cxo-diag/files
+
+services:
+  api:
+    <<: *backend
+    build:
+      context: ../backend
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *worker-env
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: cxo_diag
+      POSTGRES_USER: cxo_diag
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in deploy/.env or the shell}
+    volumes: [*data-mount]
+    ports:
+      - "127.0.0.1:${CXO_API_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health/ready', timeout=8).close()"
+      interval: 10s
+      timeout: 9s
+      retries: 8
+      start_period: 5s
+
+  worker:
+    <<: *backend
+    pull_policy: never
+    command: ["celery", "-A", "app.worker:celery_app", "worker", "--loglevel=INFO", "--concurrency=1"]
+    environment: *worker-env
+    volumes: [*data-mount]
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.worker:celery_app inspect --timeout=3 --destination \"celery@$$(hostname)\" ping"]
+      interval: 10s
+      timeout: 6s
+      retries: 8
+      start_period: 5s
+
+  postgres:
+    image: pgvector/pgvector:0.8.7-pg17-bookworm
+    environment:
+      POSTGRES_DB: cxo_diag
+      POSTGRES_USER: cxo_diag
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in deploy/.env or the shell}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - type: bind
+        source: ./postgres/001-enable-vector.sql
+        target: /docker-entrypoint-initdb.d/001-enable-vector.sql
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./postgres/002-model-ledger.sql
+        target: /docker-entrypoint-initdb.d/002-model-ledger.sql
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  redis:
+    image: redis:7.4-bookworm
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  model-svc:
+    <<: *backend
+    pull_policy: never
+    command: ["uvicorn", "app.modules.models.api:app", "--host", "0.0.0.0", "--port", "8001"]
+    environment:
+      CXO_REQUIRE_GPU: "0"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "from urllib.request import urlopen; urlopen('http://127.0.0.1:8001/health/ready', timeout=5).close()"
+      interval: 10s
+      timeout: 6s
+      retries: 8
+      start_period: 5s
+
+volumes:
+  postgres-data:
+  redis-data:
