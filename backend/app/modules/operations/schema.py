@@ -1,0 +1,127 @@
+from dataclasses import asdict, dataclass
+from functools import lru_cache
+from pathlib import Path
+
+import psycopg
+from alembic.config import Config
+from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
+from sqlalchemy import Connection, inspect
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.database import get_engine
+
+LOCK_KEY = 731148
+LOCK_MIGRATION = 201
+MAINTENANCE = "python -m app.modules.operations.db upgrade"
+BILLING_TABLES = {"model_price", "model_call_ledger"}
+IDENTITY_REVISION = "0002_identity"
+IDENTITY_TABLES = {
+    "account",
+    "audit_log",
+    "auth_session",
+    "field_grant",
+    "permission_grant",
+    "project",
+    "project_field",
+    "project_grant",
+    "role_grant",
+}
+RESOURCES_REVISION = "0003_resources"
+RESOURCES_TABLES = {
+    "document",
+    "document_version",
+    "file_blob",
+    "report",
+    "report_evidence",
+    "report_version",
+    "requirement",
+    "requirement_attachment",
+    "requirement_draft",
+    "requirement_version",
+    "review_item",
+    "review_material",
+    "review_opinion",
+    "review_task",
+    "version_share",
+}
+
+
+@dataclass(frozen=True)
+class SchemaStatus:
+    state: str
+    current: str | None
+    target: str
+
+    @property
+    def ready(self) -> bool:
+        return self.state == "ready"
+
+    def details(self) -> dict:
+        return {**asdict(self), "maintenance": MAINTENANCE}
+
+
+def migration_config() -> Config:
+    return Config(str(Path(__file__).resolve().parents[3] / "alembic.ini"))
+
+
+@lru_cache(maxsize=1)
+def migration_scripts() -> ScriptDirectory:
+    return ScriptDirectory.from_config(migration_config())
+
+
+def schema_name(connection: Connection) -> str:
+    schema = connection.exec_driver_sql("SELECT current_schema()").scalar_one()
+    if schema is None:
+        raise RuntimeError("No application schema is selected by the search_path")
+    return schema
+
+
+def database_version(connection: Connection, scripts: ScriptDirectory) -> SchemaStatus:
+    target = scripts.get_current_head()
+    schema = schema_name(connection)
+    inspector = inspect(connection)
+    context = MigrationContext.configure(connection, opts={"version_table_schema": schema})
+    revisions = context.get_current_heads()
+    if not revisions:
+        if inspector.has_table("alembic_version", schema=schema):
+            return SchemaStatus("incompatible", "unrecorded-alembic", target)
+        legacy = BILLING_TABLES & set(inspector.get_table_names(schema))
+        if len(legacy) == 1:
+            missing = (BILLING_TABLES - legacy).pop()
+            return SchemaStatus("incompatible", f"partial-m01-ledger (missing {missing})", target)
+        return SchemaStatus("upgrade_required", "m01-ledger" if legacy else "uninitialized", target)
+
+    current = ", ".join(sorted(revisions))
+    supported = {revision.revision for revision in scripts.iterate_revisions(target, "base")}
+    if revisions == (target,):
+        required_tables = BILLING_TABLES
+        if IDENTITY_REVISION in supported:
+            required_tables = required_tables | IDENTITY_TABLES
+        if RESOURCES_REVISION in supported:
+            required_tables = required_tables | RESOURCES_TABLES
+        if not required_tables.issubset(inspector.get_table_names(schema)):
+            return SchemaStatus("missing_tables", current, target)
+        has_vector = connection.exec_driver_sql(
+            "SELECT EXISTS (SELECT FROM pg_extension WHERE extname = 'vector')"
+        ).scalar_one()
+        return SchemaStatus("ready" if has_vector else "missing_vector", current, target)
+    state = "upgrade_required" if set(revisions) <= supported else "incompatible"
+    return SchemaStatus(state, current, target)
+
+
+def schema_status() -> SchemaStatus:
+    scripts = migration_scripts()
+    target = scripts.get_current_head()
+    try:
+        with get_engine().begin() as connection:
+            connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+            connection.exec_driver_sql("SET LOCAL statement_timeout TO '2s'")
+            available = connection.exec_driver_sql(
+                "SELECT pg_try_advisory_xact_lock_shared(%s, %s)", (LOCK_KEY, LOCK_MIGRATION)
+            ).scalar_one()
+            if not available:
+                return SchemaStatus("migration_in_progress", None, target)
+            return database_version(connection, scripts)
+    except (KeyError, psycopg.Error, SQLAlchemyError, RuntimeError):
+        return SchemaStatus("unavailable", None, target)

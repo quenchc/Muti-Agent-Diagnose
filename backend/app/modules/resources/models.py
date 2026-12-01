@@ -1,0 +1,164 @@
+from datetime import datetime
+from uuid import UUID, uuid4
+
+from sqlalchemy import ARRAY, BigInteger, DateTime, ForeignKey, String, Text, Uuid, func
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.database import Base
+
+
+class Requirement(Base):
+    __tablename__ = "requirement"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    owner_id: Mapped[UUID] = mapped_column(ForeignKey("account.id"))
+
+
+class RequirementVersion(Base):
+    __tablename__ = "requirement_version"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    requirement_id: Mapped[UUID] = mapped_column(ForeignKey("requirement.id"))
+    version_no: Mapped[int]
+    project_codes: Mapped[list[str]] = mapped_column(ARRAY(Text))
+    fields: Mapped[dict] = mapped_column(JSONB)
+    confirmed_by: Mapped[UUID] = mapped_column(ForeignKey("account.id"))
+    confirmed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class RequirementDraft(Base):
+    __tablename__ = "requirement_draft"
+
+    requirement_id: Mapped[UUID] = mapped_column(ForeignKey("requirement.id"), primary_key=True)
+    revision: Mapped[int]
+    base_version_id: Mapped[UUID | None] = mapped_column(ForeignKey("requirement_version.id"))
+    project_codes: Mapped[list[str]] = mapped_column(ARRAY(Text))
+    fields: Mapped[dict] = mapped_column(JSONB)
+    attachment_version_ids: Mapped[list[UUID]] = mapped_column(ARRAY(Uuid))
+
+
+class FileBlob(Base):
+    __tablename__ = "file_blob"
+
+    digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    byte_size: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Document(Base):
+    __tablename__ = "document"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    owner_id: Mapped[UUID] = mapped_column(ForeignKey("account.id"))
+    project_code: Mapped[str] = mapped_column(ForeignKey("project.code"))
+
+
+class DocumentVersion(Base):
+    __tablename__ = "document_version"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    document_id: Mapped[UUID] = mapped_column(ForeignKey("document.id"))
+    version_no: Mapped[int]
+    filename: Mapped[str] = mapped_column(Text)
+    media_type: Mapped[str] = mapped_column(Text)
+    blob_digest: Mapped[str] = mapped_column(ForeignKey("file_blob.digest"))
+    visibility: Mapped[str] = mapped_column(Text)
+    required_fields: Mapped[list[str]] = mapped_column(ARRAY(Text))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class RequirementAttachment(Base):
+    __tablename__ = "requirement_attachment"
+
+    requirement_version_id: Mapped[UUID] = mapped_column(
+        ForeignKey("requirement_version.id"), primary_key=True
+    )
+    document_version_id: Mapped[UUID] = mapped_column(
+        ForeignKey("document_version.id"), primary_key=True
+    )
+
+
+class Report(Base):
+    __tablename__ = "report"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    requirement_id: Mapped[UUID] = mapped_column(ForeignKey("requirement.id"))
+
+
+class ReportVersion(Base):
+    __tablename__ = "report_version"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    report_id: Mapped[UUID] = mapped_column(ForeignKey("report.id"))
+    version_no: Mapped[int]
+    requirement_version_id: Mapped[UUID] = mapped_column(ForeignKey("requirement_version.id"))
+    sections: Mapped[dict] = mapped_column(JSONB)
+    diagnosis_status: Mapped[str] = mapped_column(Text)
+    pdf_digest: Mapped[str | None] = mapped_column(ForeignKey("file_blob.digest"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ReportEvidence(Base):
+    __tablename__ = "report_evidence"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    report_version_id: Mapped[UUID] = mapped_column(ForeignKey("report_version.id"))
+    document_version_id: Mapped[UUID] = mapped_column(ForeignKey("document_version.id"))
+    field_code: Mapped[str | None] = mapped_column(Text)
+
+
+class VersionShare(Base):
+    __tablename__ = "version_share"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    requirement_version_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("requirement_version.id")
+    )
+    document_version_id: Mapped[UUID | None] = mapped_column(ForeignKey("document_version.id"))
+    report_version_id: Mapped[UUID | None] = mapped_column(ForeignKey("report_version.id"))
+    recipient_id: Mapped[UUID] = mapped_column(ForeignKey("account.id"))
+    shared_by: Mapped[UUID] = mapped_column(ForeignKey("account.id"))
+    shared_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_by: Mapped[UUID | None] = mapped_column(ForeignKey("account.id"))
+    revoke_reason: Mapped[str | None] = mapped_column(Text)
+
+
+class ReviewTask(Base):
+    __tablename__ = "review_task"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    report_version_id: Mapped[UUID] = mapped_column(ForeignKey("report_version.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ReviewItem(Base):
+    __tablename__ = "review_item"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    task_id: Mapped[UUID] = mapped_column(ForeignKey("review_task.id"))
+    role: Mapped[str] = mapped_column(Text)
+    assignee_id: Mapped[UUID | None] = mapped_column(ForeignKey("account.id"))
+
+
+class ReviewMaterial(Base):
+    __tablename__ = "review_material"
+
+    review_item_id: Mapped[UUID] = mapped_column(ForeignKey("review_item.id"), primary_key=True)
+    document_version_id: Mapped[UUID] = mapped_column(
+        ForeignKey("document_version.id"), primary_key=True
+    )
+
+
+class ReviewOpinion(Base):
+    __tablename__ = "review_opinion"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    review_item_id: Mapped[UUID] = mapped_column(ForeignKey("review_item.id"))
+    author_id: Mapped[UUID] = mapped_column(ForeignKey("account.id"))
+    action: Mapped[str] = mapped_column(Text)
+    comments: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

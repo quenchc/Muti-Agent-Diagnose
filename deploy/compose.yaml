@@ -12,9 +12,13 @@ x-data-mount: &data-mount
   bind:
     create_host_path: false
 
-x-worker-env: &worker-env
+x-backend-env: &backend-env
   CELERY_BROKER_URL: redis://redis:6379/0
   CXO_DATA_PATH: /var/lib/cxo-diag/files
+  POSTGRES_HOST: postgres
+  POSTGRES_DB: cxo_diag
+  POSTGRES_USER: cxo_diag
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in deploy/.env or the shell}
 
 services:
   api:
@@ -22,12 +26,7 @@ services:
     build:
       context: ../backend
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
-    environment:
-      <<: *worker-env
-      POSTGRES_HOST: postgres
-      POSTGRES_DB: cxo_diag
-      POSTGRES_USER: cxo_diag
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in deploy/.env or the shell}
+    environment: *backend-env
     volumes: [*data-mount]
     ports:
       - "127.0.0.1:${CXO_API_PORT:-8000}:8000"
@@ -51,9 +50,11 @@ services:
     <<: *backend
     pull_policy: never
     command: ["celery", "-A", "app.worker:celery_app", "worker", "--loglevel=INFO", "--concurrency=1"]
-    environment: *worker-env
+    environment: *backend-env
     volumes: [*data-mount]
     depends_on:
+      postgres:
+        condition: service_healthy
       redis:
         condition: service_healthy
     healthcheck:
@@ -71,18 +72,6 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in deploy/.env or the shell}
     volumes:
       - postgres-data:/var/lib/postgresql/data
-      - type: bind
-        source: ./postgres/001-enable-vector.sql
-        target: /docker-entrypoint-initdb.d/001-enable-vector.sql
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ./postgres/002-model-ledger.sql
-        target: /docker-entrypoint-initdb.d/002-model-ledger.sql
-        read_only: true
-        bind:
-          create_host_path: false
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 5s

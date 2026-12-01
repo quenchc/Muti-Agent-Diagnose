@@ -7,7 +7,7 @@ from uuid import UUID
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
-from app.modules.operations.health import database_connection
+from app.database import database_connection
 
 MODEL_ID = "deepseek-flash"
 MONTHLY_LIMIT = Decimal("200.00")

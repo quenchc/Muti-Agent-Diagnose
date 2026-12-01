@@ -10,5 +10,7 @@ COPY --from=uv /uv /usr/local/bin/uv
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-cache
 COPY app ./app
+COPY alembic.ini ./
+COPY migrations ./migrations
 
 USER 1000:1000

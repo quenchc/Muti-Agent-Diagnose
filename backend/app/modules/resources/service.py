@@ -1,0 +1,347 @@
+from collections.abc import Collection, Sequence
+from io import BytesIO
+from pathlib import PurePosixPath
+from typing import BinaryIO
+from uuid import UUID
+
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from app.modules.identity import access as identity
+from app.modules.identity.errors import IdentityError, invalid_input, not_found
+from app.modules.resources import access
+from app.modules.resources.models import (
+    Document,
+    DocumentVersion,
+    FileBlob,
+    Report,
+    ReportEvidence,
+    ReportVersion,
+    Requirement,
+    RequirementAttachment,
+    RequirementDraft,
+    RequirementVersion,
+)
+from app.modules.resources.storage import BlobTooLarge, BlobUnavailable, LocalBlobStore
+
+MAX_ATTACHMENTS = 10
+MAX_FILE_BYTES = 20 * 1024**2
+MAX_ATTACHMENT_BYTES = 100 * 1024**2
+MEDIA_TYPES = {
+    ".pdf": "application/pdf",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".csv": "text/csv",
+    ".txt": "text/plain",
+    ".md": "text/markdown",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+}
+
+
+def _media_type(filename: str) -> str:
+    if (
+        not filename.strip()
+        or len(filename) > 240
+        or "/" in filename
+        or "\\" in filename
+        or any(ord(character) < 32 or ord(character) == 127 for character in filename)
+    ):
+        raise invalid_input("请提供不含路径的文件名")
+    media_type = MEDIA_TYPES.get(PurePosixPath(filename).suffix.lower())
+    if media_type is None:
+        raise invalid_input("文件格式不在需求附件支持范围内")
+    return media_type
+
+
+def save_blob(
+    session: Session, store: LocalBlobStore, stream: BinaryIO, *, max_bytes: int
+) -> FileBlob:
+    stored = store.put(stream, max_bytes=max_bytes)
+    session.execute(
+        insert(FileBlob)
+        .values(digest=stored.digest, byte_size=stored.byte_size)
+        .on_conflict_do_nothing(index_elements=[FileBlob.digest])
+    )
+    blob = session.get(FileBlob, stored.digest)
+    if blob is None or blob.byte_size != stored.byte_size:
+        raise BlobUnavailable("Blob metadata conflict")
+    return blob
+
+
+def read_blob(session: Session, store: LocalBlobStore, digest: str) -> bytes:
+    blob = session.get(FileBlob, digest)
+    if blob is None:
+        raise BlobUnavailable("Missing blob metadata")
+    return store.read(blob.digest, blob.byte_size)
+
+
+def _next_version(session: Session, model, key, resource_id: UUID) -> int:
+    latest = session.scalar(select(func.max(model.version_no)).where(key == resource_id))
+    return (latest or 0) + 1
+
+
+def _write_document_version(
+    session: Session,
+    actor_id: UUID,
+    document: Document,
+    filename: str,
+    stream: BinaryIO,
+    store: LocalBlobStore,
+    *,
+    visibility: str,
+    required_fields: Collection[str],
+) -> DocumentVersion:
+    media_type = _media_type(filename)
+    if visibility not in {"private", "project"} or (
+        required_fields
+        and not set(required_fields)
+        <= identity.readable_fields(session, actor_id, document.project_code)
+    ):
+        raise not_found()
+    blob = save_blob(session, store, stream, max_bytes=MAX_FILE_BYTES)
+    version = DocumentVersion(
+        document_id=document.id,
+        version_no=_next_version(
+            session, DocumentVersion, DocumentVersion.document_id, document.id
+        ),
+        filename=filename,
+        media_type=media_type,
+        blob_digest=blob.digest,
+        visibility=visibility,
+        required_fields=sorted(set(required_fields)),
+    )
+    session.add(version)
+    session.flush()
+    return version
+
+
+def create_document(
+    session: Session,
+    actor_id: UUID,
+    project_code: str,
+    filename: str,
+    stream: BinaryIO,
+    store: LocalBlobStore,
+    *,
+    visibility: str = "private",
+    required_fields: Collection[str] = (),
+) -> DocumentVersion:
+    if not identity.can_access_project(session, actor_id, project_code, write=True):
+        raise not_found()
+    document = Document(owner_id=actor_id, project_code=project_code)
+    session.add(document)
+    session.flush()
+    return _write_document_version(
+        session,
+        actor_id,
+        document,
+        filename,
+        stream,
+        store,
+        visibility=visibility,
+        required_fields=required_fields,
+    )
+
+
+def append_document(
+    session: Session,
+    actor_id: UUID,
+    document_id: UUID,
+    filename: str,
+    stream: BinaryIO,
+    store: LocalBlobStore,
+    *,
+    visibility: str = "private",
+    required_fields: Collection[str] = (),
+) -> DocumentVersion:
+    document = session.get(Document, document_id, with_for_update=True)
+    if (
+        document is None
+        or document.owner_id != actor_id
+        or not identity.can_access_project(session, actor_id, document.project_code, write=True)
+    ):
+        raise not_found()
+    return _write_document_version(
+        session,
+        actor_id,
+        document,
+        filename,
+        stream,
+        store,
+        visibility=visibility,
+        required_fields=required_fields,
+    )
+
+
+def owned_draft(
+    session: Session, actor_id: UUID, requirement_id: UUID, *, write: bool = False
+) -> RequirementDraft:
+    requirement = session.get(Requirement, requirement_id, with_for_update=write)
+    if requirement is None or requirement.owner_id != actor_id:
+        raise not_found()
+    draft = session.get(RequirementDraft, requirement_id, with_for_update=write)
+    if draft is None or not access.project_access(
+        session, actor_id, draft.project_codes, write=write
+    ):
+        raise not_found()
+    return draft
+
+
+def _check_draft(
+    session: Session, actor_id: UUID, projects: Collection[str], attachments: Sequence[UUID]
+) -> None:
+    if not access.project_access(session, actor_id, projects, write=True):
+        raise not_found()
+    if len(attachments) > MAX_ATTACHMENTS or len(set(attachments)) != len(attachments):
+        raise invalid_input("每份需求最多绑定 10 个不同附件版本")
+    byte_size = 0
+    for item in attachments:
+        document = session.get(DocumentVersion, item)
+        if (
+            document is None
+            or not access.scope_for(session, document).projects <= set(projects)
+            or not access.source_readable(session, actor_id, document)
+        ):
+            raise not_found()
+        blob = session.get(FileBlob, document.blob_digest)
+        if blob is None:
+            raise BlobUnavailable("Missing attachment metadata")
+        byte_size += blob.byte_size
+    if byte_size > MAX_ATTACHMENT_BYTES:
+        raise BlobTooLarge("Attachment batch exceeds byte limit")
+
+
+def create_requirement(
+    session: Session,
+    actor_id: UUID,
+    projects: Collection[str],
+    fields: dict,
+    attachments: Sequence[UUID],
+) -> RequirementDraft:
+    _check_draft(session, actor_id, projects, attachments)
+    requirement = Requirement(owner_id=actor_id)
+    session.add(requirement)
+    session.flush()
+    draft = RequirementDraft(
+        requirement_id=requirement.id,
+        revision=1,
+        project_codes=sorted(set(projects)),
+        fields=fields,
+        attachment_version_ids=list(attachments),
+    )
+    session.add(draft)
+    return draft
+
+
+def _require_revision(draft: RequirementDraft, revision: int) -> None:
+    if draft.revision != revision:
+        raise IdentityError("revision_conflict", "草稿已更新，请刷新后再提交", 409)
+
+
+def update_requirement(
+    session: Session,
+    actor_id: UUID,
+    requirement_id: UUID,
+    revision: int,
+    projects: Collection[str],
+    fields: dict,
+    attachments: Sequence[UUID],
+) -> RequirementDraft:
+    draft = owned_draft(session, actor_id, requirement_id, write=True)
+    _require_revision(draft, revision)
+    _check_draft(session, actor_id, projects, attachments)
+    draft.project_codes = sorted(set(projects))
+    draft.fields = fields
+    draft.attachment_version_ids = list(attachments)
+    draft.revision += 1
+    return draft
+
+
+def confirm_requirement(
+    session: Session, actor_id: UUID, requirement_id: UUID, revision: int
+) -> RequirementVersion:
+    draft = owned_draft(session, actor_id, requirement_id, write=True)
+    _require_revision(draft, revision)
+    _check_draft(session, actor_id, draft.project_codes, draft.attachment_version_ids)
+    version = RequirementVersion(
+        requirement_id=requirement_id,
+        version_no=_next_version(
+            session, RequirementVersion, RequirementVersion.requirement_id, requirement_id
+        ),
+        project_codes=list(draft.project_codes),
+        fields=draft.fields,
+        confirmed_by=actor_id,
+    )
+    session.add(version)
+    session.flush()
+    session.add_all(
+        RequirementAttachment(requirement_version_id=version.id, document_version_id=attachment)
+        for attachment in draft.attachment_version_ids
+    )
+    draft.base_version_id = version.id
+    draft.revision += 1
+    return version
+
+
+def publish_report(
+    session: Session,
+    actor_id: UUID,
+    requirement_version_id: UUID,
+    sections: dict,
+    sources: Sequence[tuple[UUID, str | None]],
+    *,
+    report_id: UUID | None = None,
+    diagnosis_status: str,
+    pdf: bytes | None = None,
+    store: LocalBlobStore | None = None,
+) -> ReportVersion:
+    """Persist a report produced by the diagnosis service against fixed source versions."""
+    requirement_version = session.get(RequirementVersion, requirement_version_id)
+    if requirement_version is None:
+        raise not_found()
+    requirement = access.scope_for(session, requirement_version)
+    if requirement.owner_id != actor_id or not access.project_access(
+        session, actor_id, requirement.projects, write=True
+    ):
+        raise not_found()
+    access.require_read(session, actor_id, requirement)
+    for document_id, field in sources:
+        document = session.get(DocumentVersion, document_id)
+        fields = (field,) if field else ()
+        if document is None or not access.source_readable(session, actor_id, document, fields):
+            raise not_found()
+    if not diagnosis_status.strip():
+        raise invalid_input("报告版本须记录诊断状态")
+    if report_id is None:
+        report = Report(requirement_id=requirement.resource_id)
+        session.add(report)
+        session.flush()
+    else:
+        report = session.get(Report, report_id, with_for_update=True)
+        if report is None or report.requirement_id != requirement.resource_id:
+            raise not_found()
+    pdf_digest = None
+    if pdf is not None:
+        if not pdf.startswith(b"%PDF-") or store is None:
+            raise invalid_input("报告 PDF 文件不符合存储格式")
+        pdf_digest = save_blob(session, store, BytesIO(pdf), max_bytes=len(pdf)).digest
+    version = ReportVersion(
+        report_id=report.id,
+        version_no=_next_version(session, ReportVersion, ReportVersion.report_id, report.id),
+        requirement_version_id=requirement_version.id,
+        sections=sections,
+        diagnosis_status=diagnosis_status,
+        pdf_digest=pdf_digest,
+    )
+    session.add(version)
+    session.flush()
+    session.add_all(
+        ReportEvidence(
+            report_version_id=version.id, document_version_id=document_id, field_code=field
+        )
+        for document_id, field in sources
+    )
+    return version

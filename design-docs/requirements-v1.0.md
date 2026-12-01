@@ -1676,24 +1676,27 @@ v0.4—v0.8 确认三指标、Ragas 页面、按需批量运行、人工核实�
 
 | 实体 | 关键字段 | 版本与约束 |
 |---|---|---|
-| account | id、username、password_hash、status、qualifications[] | 停用不删除 |
-| role_grant／permission_grant | account_id、role 或 permission、granted_by、revoked_at | granted_by ≠ account_id（禁止自授） |
-| project_grant／field_grant | account_id、project_id／field_id、granted_by | 同上；变更写审计 |
+| account | id、username、password_hash、active、must_change_password、failed_attempts、locked_until | 用户名唯一。口令签发前账号停用，停用保留身份与授权。角色授权记录审核资格。 |
+| auth_session | token_digest、account_id、last_seen_at | 服务端核对会话摘要和空闲时长 |
+| project／project_field | code、name／id、project_code、code、label、sensitivity | 项目标识唯一，字段编码在项目内唯一。 |
+| role_grant／permission_grant | account_id、role 或 permission、granted_by、granted_at、revoked_at | 账号与授权项仅保留一条有效授权，禁止自授。 |
+| project_grant／field_grant | account_id、project_code 与 access 或 field_id、granted_by、granted_at、revoked_at | 账号与授权项仅保留一条有效授权，禁止自授。变更写入审计。 |
 | conversation／message | owner_id、mode（qa／diagnosis_reply）、task_id、display_pref | 偏好仅属会话（第 99 项） |
 | qa_turn／qa_attempt | question、retrieval_fingerprint、evidence_refs、result | 第 96—98 项 |
-| requirement_draft | requirement_id、revision、base_version、fields | 修订号条件更新（第 116 项） |
-| requirement_version | requirement_id、version_no、rows[]、batch_manifest_id、confirmed_by/at | 不可变 |
+| requirement／requirement_draft | id、owner_id／requirement_id、revision、base_version_id、project_codes、fields、attachment_version_ids | 修订号条件更新（第 116 项），base_version_id 约束归属同一需求 |
+| requirement_version／requirement_attachment | id、requirement_id、version_no、project_codes、fields、confirmed_by、confirmed_at／requirement_version_id、document_version_id | 不可变；后续 M03／M05 扩展 rows[]、batch_manifest_id |
 | diagnosis_task | requirement_version_id、status、budget、rounds_used | 一个需求版本可有多次诊断 |
 | task_event | task_id、seq、type、summary、evidence_refs | seq 任务内单调递增 |
 | model_call_ledger | call_id、attempt、task_or_batch_id、reserved、actual、status、month | 第 D09 组、T-33 |
-| report_version | diagnosis_task_id、sections、evidence_set、diagnosis_status | 不可变；PDF 缓存按 T-37 |
-| review_task／review_item／review_opinion | report_version_id、role、assignee、items[]、action | 意见绑定报告版本 |
-| document／document_version／clause | source、official_info、publish_scope、clause_map_revision | 部分发布按条款 |
+| report／report_version／report_evidence | id、requirement_id／id、report_id、version_no、requirement_version_id、sections、diagnosis_status、pdf_digest／id、report_version_id、document_version_id、field_code | 报告版本与证据绑定不可变；PDF 缓存按 T-37；后续 M06 关联 diagnosis_task_id |
+| version_share | id、requirement_version_id／document_version_id／report_version_id、recipient_id、shared_by、shared_at、revoked_at、revoked_by、revoke_reason | 恰好指向一个资源版本，同一版本与接收人仅保留一条有效共享，撤销与项目撤权保留记录（T-14、第 10 项） |
+| review_task／review_item／review_material／review_opinion | report_version_id／task_id、role、assignee_id／review_item_id、document_version_id／review_item_id、author_id、action、comments | 每版报告一条审核任务，同任务角色与审核人均唯一，意见不可变并绑定报告版本，材料按白名单限定 |
+| file_blob／document／document_version／clause | digest、byte_size／owner_id、project_code／document_id、version_no、filename、media_type、blob_digest、visibility、required_fields | 原件按 SHA-256 内容寻址存储，文档版本不可变；后续 M04 扩展 clause、来源与部分发布字段 |
 | chunk | document_version_id、clause_id、position、text、embedding、tsv | 随文档版本 |
 | asset／asset_version／batch_manifest | asset_type、business_time、coverage_notes[] | 清单显式引用不可变版本（第 88 项） |
 | rule（risk／review／source／dq）／rule_version | type、scope、config、trial_run_id、published_by | 四类分开管理 |
 | eval_dataset／eval_case／eval_batch／eval_score／eval_review | case_version、frozen_config、score、validity | 第 51—70 项 |
-| audit_log | actor、action、object、before、after、reason | 长期保留 |
+| audit_log | actor_id、action、object_type、object_id、before、after、reason、created_at | 长期保留 |
 
 ### 15.2 需求卡字段
 
