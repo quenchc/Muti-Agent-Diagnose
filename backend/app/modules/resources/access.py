@@ -6,6 +6,8 @@ from uuid import UUID
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.modules.assets.batch_store import read_manifest
+from app.modules.assets.batch_tools import require_batch_fields
 from app.modules.identity import access as identity
 from app.modules.identity.errors import invalid_input, not_found
 from app.modules.identity.models import ProjectGrant
@@ -171,12 +173,20 @@ def require_read(session: Session, account_id: UUID, scope: VersionScope) -> Ver
         if not _fields_readable(session, account_id, scope, ()):
             raise not_found()
     elif isinstance(version, ReportVersion):
+        requirement = session.get(RequirementVersion, version.requirement_version_id)
+        if requirement is None:
+            raise not_found()
+        if requirement.data_batch_id:
+            batch = read_manifest(session, account_id, scope.projects, requirement.data_batch_id)
+            require_batch_fields(session, account_id, batch, version.data_batch_fields)
         for evidence in report_sources(session, version.id):
             source = session.get(DocumentVersion, evidence.document_version_id)
             fields = (evidence.field_code,) if evidence.field_code else ()
             if source is None or not source_readable(session, account_id, source, fields):
                 raise not_found()
     else:
+        if version.data_batch_id:
+            read_manifest(session, account_id, scope.projects, version.data_batch_id)
         for document_id in attached_versions(session, version.id):
             source = session.get(DocumentVersion, document_id)
             if source is None or not source_readable(session, account_id, source):

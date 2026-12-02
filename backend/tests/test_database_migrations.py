@@ -11,6 +11,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
+from psycopg.types.json import Jsonb
 from sqlalchemy import Text, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column
@@ -20,8 +21,12 @@ from app.modules.operations import health
 
 BASELINE = "0001_m01_baseline"
 IDENTITY = "0002_identity"
-HEAD = "0003_resources"
-HISTORY_HEAD = "0004_history_backfill"
+RESOURCES = "0003_resources"
+ASSETS = "0004_assets"
+DELIVERY = "0005_delivery_stats"
+PREVIEW = "0006_asset_preview"
+HEAD = "0009_data_batches"
+HISTORY_HEAD = "0010_history_backfill"
 LEGACY = (Path(__file__).resolve().parents[2] / "deploy/postgres/002-model-ledger.sql").read_text(
     encoding="utf-8"
 )
@@ -98,8 +103,30 @@ def test_empty_database_upgrades_only_on_command(database):
         assert current_tables(connection) == [
             ("account",),
             ("alembic_version",),
+            ("asset_catalog",),
+            ("asset_delivery_history",),
+            ("asset_milestone",),
+            ("asset_preview_config",),
+            ("asset_production_batch",),
+            ("asset_project",),
+            ("asset_quality_record",),
+            ("asset_research_task",),
+            ("asset_source_project_mapping",),
+            ("asset_template_row",),
+            ("asset_template_scope",),
+            ("asset_template_version",),
             ("audit_log",),
             ("auth_session",),
+            ("data_batch",),
+            ("data_batch_asset",),
+            ("data_batch_check",),
+            ("data_batch_current",),
+            ("data_batch_project",),
+            ("data_batch_reader",),
+            ("delivery_asset_project",),
+            ("delivery_asset_version",),
+            ("delivery_stat_batch",),
+            ("delivery_stat_scope",),
             ("document",),
             ("document_version",),
             ("field_grant",),
@@ -110,7 +137,12 @@ def test_empty_database_upgrades_only_on_command(database):
             ("project",),
             ("project_field",),
             ("project_grant",),
+            ("quality_field_catalog",),
+            ("quality_rule_draft",),
+            ("quality_rule_release",),
+            ("quality_rule_trial",),
             ("report",),
+            ("report_batch_check",),
             ("report_evidence",),
             ("report_version",),
             ("requirement",),
@@ -128,6 +160,22 @@ def test_empty_database_upgrades_only_on_command(database):
         assert connection.execute(
             "SELECT EXISTS(SELECT FROM pg_extension WHERE extname = 'vector')"
         ).fetchone() == (True,)
+
+
+def test_quality_migration_preserves_registered_normal_asset_versions(database):
+    install_revision(PREVIEW)
+    with database() as connection:
+        connection.execute(
+            "INSERT INTO asset_template_version "
+            "(asset_code, version, digest, dependencies, source_file) "
+            "VALUES ('milestone', 'old-v1', %s, '{}', 'old.csv')",
+            ("a" * 64,),
+        )
+    upgrade()
+    with database() as connection:
+        assert connection.execute(
+            "SELECT version, quality_only, source_file FROM asset_template_version"
+        ).fetchone() == ("old-v1", False, "old.csv")
 
 
 @pytest.mark.parametrize("recorded_baseline", [False, True], ids=["unversioned-m01", "recorded-b1"])
@@ -176,7 +224,14 @@ def test_upgrade_preserves_price_ledger_and_sequence(database, recorded_baseline
 
 
 @pytest.mark.parametrize(
-    ("revision", "conflicting_table"), [(BASELINE, "project"), (IDENTITY, "report")]
+    ("revision", "conflicting_table"),
+    [
+        (BASELINE, "project"),
+        (IDENTITY, "report"),
+        (RESOURCES, "asset_quality_record"),
+        (ASSETS, "delivery_stat_scope"),
+        (DELIVERY, "asset_template_row"),
+    ],
 )
 def test_failed_upgrade_rolls_back_schema_and_revision(database, revision, conflicting_table):
     install_revision(revision)
@@ -249,6 +304,88 @@ def test_recorded_identity_upgrade_preserves_accounts_sessions_grants_and_audit(
         connection.execute(
             "INSERT INTO requirement (id, owner_id) VALUES (%s, %s)", (uuid4(), uuid4())
         )
+
+
+def test_assets_migrate_from_resources_and_accept_the_full_baseline(database):
+    from tools.m03_baseline import SIZES, asset_catalog, build_baseline
+
+    install_revision(RESOURCES)
+    with database() as connection:
+        connection.execute("INSERT INTO project (code, name) VALUES ('existing', 'Existing')")
+    upgrade()
+    tables = build_baseline()
+    catalog = asset_catalog()
+    with database() as connection:
+        assert connection.execute(
+            "SELECT name FROM project WHERE code = 'existing'"
+        ).fetchone() == ("Existing",)
+        with connection.cursor() as cursor:
+            cursor.executemany(
+                "INSERT INTO project (code, name) VALUES (%s, %s)",
+                [(row["project_id"], row["name"]) for row in tables["project"]],
+            )
+            cursor.executemany(
+                "INSERT INTO asset_catalog "
+                "(asset_code, dictionary_version, label, owner_ref, definition) "
+                "VALUES (%s, %s, %s, %s, %s)",
+                [
+                    (
+                        code,
+                        catalog["dictionary_version"],
+                        meta["label"],
+                        meta["owner_ref"],
+                        Jsonb(meta),
+                    )
+                    for code, meta in catalog["assets"].items()
+                ],
+            )
+            for asset, entries in tables.items():
+                columns = [column for column in entries[0] if column != "name"]
+                query = sql.SQL("COPY {} ({}) FROM STDIN").format(
+                    sql.Identifier(f"asset_{asset}"),
+                    sql.SQL(", ").join(map(sql.Identifier, columns)),
+                )
+                with cursor.copy(query) as copy:
+                    for row in entries:
+                        copy.write_row([row[column] for column in columns])
+        for asset, count in SIZES.items():
+            query = sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(f"asset_{asset}"))
+            assert connection.execute(query).fetchone() == (count,)
+        with pytest.raises(psycopg.errors.ForeignKeyViolation), connection.transaction():
+            connection.execute(
+                "UPDATE asset_milestone SET source_project_no = 'RD-0002' "
+                "WHERE project_id = 'SIM-P001' AND milestone_no = 'M0001'"
+            )
+        with pytest.raises(psycopg.errors.ForeignKeyViolation), connection.transaction():
+            connection.execute(
+                "UPDATE asset_quality_record SET batch_no = 'missing' "
+                "WHERE project_id = 'SIM-P011' AND batch_no = 'B0001'"
+            )
+        with pytest.raises(psycopg.errors.CheckViolation), connection.transaction():
+            connection.execute(
+                """
+                INSERT INTO asset_research_task (project_id, task_no, source_system,
+                    source_project_no, status, planned_start_date, planned_completion_date, stage)
+                VALUES ('SIM-P011', 'test', 'PROD', 'PROD-0011', '计划中',
+                    '2026-11-01', '2026-11-02', 'test')
+                """
+            )
+        with pytest.raises(psycopg.errors.CheckViolation), connection.transaction():
+            connection.execute(
+                """
+                INSERT INTO asset_production_batch (project_id, batch_no, source_system,
+                    source_project_no, status, planned_completion_date, size)
+                VALUES ('SIM-P001', 'test', 'RD', 'RD-0001', '排产', '2026-11-01', 1)
+                """
+            )
+        with pytest.raises(psycopg.errors.CheckViolation), connection.transaction():
+            connection.execute(
+                """
+                INSERT INTO asset_source_project_mapping (source_system, source_project_no,
+                    project_id, project_type, verification_status, verification_ref)
+                VALUES ('PROD', 'test', 'SIM-P001', 'research', 'verified', 'test-evidence')
+                """
+            )
 
 
 @pytest.fixture

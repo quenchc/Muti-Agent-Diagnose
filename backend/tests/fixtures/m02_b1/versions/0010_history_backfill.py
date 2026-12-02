@@ -2,8 +2,8 @@
 
 from alembic import op
 
-revision = "0004_history_backfill"
-down_revision = "0003_resources"
+revision = "0010_history_backfill"
+down_revision = "0009_data_batches"
 branch_labels = None
 depends_on = None
 

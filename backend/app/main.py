@@ -7,6 +7,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from app.modules.assets.api import router as assets_router
+from app.modules.assets.quality_admin_api import router as quality_admin_router
 from app.modules.identity.api import PREFIX
 from app.modules.identity.api import router as identity_router
 from app.modules.identity.errors import IdentityError
@@ -88,3 +90,5 @@ async def require_current_schema(request: Request, call_next):
 app.include_router(router)
 app.include_router(identity_router)
 app.include_router(resources_router)
+app.include_router(assets_router)
+app.include_router(quality_admin_router)

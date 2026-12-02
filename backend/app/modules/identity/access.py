@@ -81,21 +81,20 @@ def can_access_project(
     return session.execute(query).first() is not None
 
 
-def readable_fields(session: Session, account_id: UUID, project_code: str) -> set[str]:
+def readable_field_scope(account_id: UUID, project_code: str):
     projects = project_scope(account_id).with_only_columns(ProjectGrant.project_code)
     restrictions = select(FieldGrant.field_id).where(
         FieldGrant.account_id == account_id, FieldGrant.revoked_at.is_(None)
     )
-    return set(
-        session.scalars(
-            select(ProjectField.code).where(
-                ProjectField.project_code == project_code,
-                ProjectField.project_code.in_(projects),
-                (ProjectField.sensitivity.in_(("public", "internal")))
-                | ProjectField.id.in_(restrictions),
-            )
-        )
+    return select(ProjectField.code).where(
+        ProjectField.project_code == project_code,
+        ProjectField.project_code.in_(projects),
+        (ProjectField.sensitivity.in_(("public", "internal"))) | ProjectField.id.in_(restrictions),
     )
+
+
+def readable_fields(session: Session, account_id: UUID, project_code: str) -> set[str]:
+    return set(session.scalars(readable_field_scope(account_id, project_code)))
 
 
 def select_reviewers(

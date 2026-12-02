@@ -187,3 +187,123 @@ try {
 ```
 
 安装和运行信息直接输出到终端。验收样例和测量数据保存在 D 盘结果目录。
+
+## M03-B1 模拟资产和知识资料
+
+在 Windows 项目根目录执行。输出目录须为新建路径。重复生成时指定另一个目录即可用清单中的 SHA-256 核对内容。
+
+```powershell
+. ./tools/maint/use-d-workspace.ps1
+$env:UV_PROJECT_ENVIRONMENT = Join-Path $env:CXO_RUN_DIR 'envs/m03-b1'
+uv run --directory backend --locked python -m tools.m03_b1 (Join-Path $env:CXO_RUN_DIR 'results/m03-b1')
+```
+
+- `baseline/manifest.json` 记录种子、业务快照日、计数和摘要。目录包含项目、源编号映射、四类业务明细、交付变更历史、资产目录及 180 份 Markdown 知识文档。
+- `cases/` 内的命名批次清单指明所用基线版本及替换表。其余表继承该基线。该目录也包含源编号映射及证据输入样例。
+- `acceptance/` 内保存变动清单和预期结果。该目录供验收使用，放在应用数据挂载和镜像构建所复制的目录之外。
+
+资产表由 Alembic 修订 `0004_assets` 创建，使用数据库维护命令应用迁移。模拟资料生成与数据库迁移可独立执行。 [M03-B1 验收记录](design-docs/batch-reports/m03-b1.md)
+
+## M03-B2 准时交付率
+
+应用迁移 `0005_delivery_stats` 后，由本机维护者登记里程碑数据版本及覆盖说明。登记 JSON 包含 `batch_id`、`asset_version`、`snapshot_date`、按项目保存的 `records_by_project` 和 `scope`。每个项目的 `coverage` 记录完整期间、来源截止日、出处、核实人及核实状态。已知漏导使用 `disputed` 标记受影响的日期。`source_metrics` 可登记有来源的外部统计及其口径。项目编号须已存在于目标库。重复登记相同内容可安全重试，内容变化时使用新的版本或批次编号。
+
+在 Windows 项目根目录执行，使用已配置的目标数据库连接。
+
+```powershell
+. ./tools/maint/use-d-workspace.ps1
+$env:UV_PROJECT_ENVIRONMENT = Join-Path $env:CXO_RUN_DIR 'envs/m03-b1'
+$publication = Join-Path $env:CXO_RUN_DIR 'results/m03-b2/delivery-publication.json'
+uv run --directory backend --locked python -m app.modules.assets.delivery_maintenance $publication
+```
+
+登录后调用 `POST /api/v1/assets/milestone/stats/on_time_delivery`。例如查询验收批次的 2026 年 11 月。
+
+```json
+{
+  "batch_id": "sim-november-delivery-v1",
+  "project_codes": ["sim-p001"],
+  "period": {"kind": "month", "year": 2026, "month": 11},
+  "group_by": "project"
+}
+```
+
+`period` 也接受 `{"kind":"quarter","year":2026,"quarter":4}` 或 `{"kind":"custom","start":"2026-11-01","end":"2026-11-30"}`。结果保留项目与共同覆盖段、缺口、各段截止日、计数、比例和依据。`group_by` 设为 `status` 时使用批次快照的来源状态分组，交付统计仍按各段末日复算。 [M03-B2 验收记录](design-docs/batch-reports/m03-b2.md)
+
+## M03-B3 模板导入与资产预览
+
+应用迁移 `0006_asset_preview` 后，维护者可生成固定表头、登记资产版本及配置预览。已生成的空模板位于 `CXO_RUN_DIR/results/m03-b3/templates`，完整模拟样例位于同级 `sample` 目录。样例包含七类资产的导入清单及里程碑预览配置。
+
+```powershell
+. ./tools/maint/use-d-workspace.ps1
+$env:UV_PROJECT_ENVIRONMENT = Join-Path $env:CXO_RUN_DIR 'envs/m03-b3'
+$sample = Join-Path $env:CXO_RUN_DIR 'results/m03-b3/sample'
+uv run --directory backend --locked python -m app.modules.assets.template_maintenance import (Join-Path $sample 'manifest.json')
+uv run --directory backend --locked python -m app.modules.assets.template_maintenance configure milestone (Join-Path $sample 'milestone-preview.json')
+```
+
+登记前先在目标库创建清单所列的工作台项目，并配置数据库连接。清单的 `files` 把资产代码与模板文件相连，`references` 可绑定已经登记的配套版本。导入保留源项目编号及行号，授权使用工作台规范编号。项目和关联校验或版本登记失败时，整份登记回滚。可用 `template milestone <新路径.csv或.xlsx>` 生成单个空模板。
+
+CSV 使用 UTF-8，支持 BOM。多表 XLSX 按资产代码选取工作表，单表可用任意名称。使用固定表头和原始单元格值，同一个工作簿最多 20 个工作表，每表最多 50,000 行（含表头）和 200 列。文件上限 20 MiB，XLSX 解压数据上限 100 MiB。
+
+登录工作台的「资产预览」后选择项目、资产及已登记版本。页面调用 `GET /api/v1/assets/{asset}/preview?project_code=…&version=…`，与智能体的 `asset_preview_tool` 共用预览查询。每次返回最多 10 个授权样例，包含可读固定列及取样方式。维护者可配置状态组顺序，状态字段不可读时按稳定编号取样。 [M03-B3 验收记录](design-docs/batch-reports/m03-b3.md)
+
+## M03-B4 数据质量检查
+
+应用 `0007_quality_cases` 迁移后，登录并通过 `POST /api/v1/assets/{asset}/dq-results` 对指定资产版本执行冻结规则。请求固定为 `version`、`rule_id`、`project_codes`。首批规则版本为 `m03-b4-v1`。例如检查里程碑首次承诺日。
+
+```json
+{
+  "version": "sim-templates-v1",
+  "rule_id": "required_planned",
+  "project_codes": ["sim-p001"]
+}
+```
+
+试用其他检查时，可对研发任务使用 `unique`，对质量状态使用 `production_link`，对生产批次使用 `state`。结果记录资产和规则版本、授权范围、检查状态和可定位样例。异常率使用可核验记录数作分母。状态映射缺口单列，零可核验记录时比例留空。单次检查最多处理 200,000 条数据记录和 60 秒，源表与对照表共用限额。 [验收记录](design-docs/batch-reports/m03-b4.md)
+
+本机维护者可将 B1 命名输入登记为显式选择的质量验收版本。先按 M03-B3 说明登记完整 B1 模拟基线，再使用已配置的目标数据库连接运行以下命令。
+
+```powershell
+. ./tools/maint/use-d-workspace.ps1
+$env:UV_PROJECT_ENVIRONMENT = Join-Path $env:CXO_RUN_DIR 'envs/m03-b4'
+$case = Join-Path $env:CXO_RUN_DIR 'results/m03-b1/cases/missing-required'
+uv run --directory backend --locked python -m tools.m03_b4 sim-templates-v1 $case
+```
+
+该例输出 `sim-templates-v1-missing-required`。在质量查询中明确选用该版本即可与基线对照。登记只接受生成的 `cases` 输入目录，并核对同源基线的摘要、实际已登记行和变动范围。验收答案保留在独立的 `acceptance` 目录。
+
+## M03-B5 质量规则维护
+
+应用 `0008_quality_rules` 迁移后，具备 `publish_quality_rules` 子权限的管理员可打开工作台「质量规则」。选择资产和规则编号，填写已登记的测试版本、项目、检查配置及预期样本。管理员可从「资产预览」复制样本标识，再保存草稿、校验并试运行。通过后可发布并在同一页面查看历史、复制历史配置及处理停用字段。
+
+`POST /api/v1/assets/{asset}/dq-results` 对已发布的维护规则默认使用现行版本。请求可添加整数 `rule_version`，例如 `2`，按原版本复查。M03-B4 内置规则继续使用 `m03-b4-v1`。
+
+停用字段及正式替代依据由维护者按资产、目标版本和项目登记。JSON 清单含 `asset`、`version`、`project_code`、`retired`，可选 `migrations` 和 `missing_values`。迁移条目登记 `old`、`source_version`、`targets` 和 `source_ref`，缺失词表按字段登记。
+
+```powershell
+. ./tools/maint/use-d-workspace.ps1
+$catalog = Join-Path $env:CXO_RUN_DIR 'results/m03-b5/field-catalog.json'
+uv run --directory backend --locked python -m app.modules.assets.quality_catalog_maintenance $catalog
+```
+
+发布者需具有测试项目及规则字段的当前权限。停用字段存在唯一且适用的正式映射时，页面展示依据并等待确认。手动替换需要业务理由，可附加有权读取的文档版本。 [M03-B5 验收记录](design-docs/batch-reports/m03-b5.md)
+
+## M03-B6 数据批次清单与默认批次
+
+应用 `0009_data_batches` 后，维护者可用 `batch_maintenance` 发布不可变清单。清单的 `batch_id`、`title`、`kind`、`project_codes` 和 `business_as_of` 描述批次。`assets` 按资产代码登记 `version`、经核实的 `business_as_of` 和 `source_ref`。目标版本的 `complete_projects` 声明可据其确认关联缺失的项目。数据未更新时，可以继续引用适用于本业务时点的既有版本。
+
+示例引用 M03-B3 的 `sim-templates-v1`，先在目标库登记该版本及 `sim-p001` 项目。
+
+```powershell
+. ./tools/maint/use-d-workspace.ps1
+$manifest = Join-Path $env:CXO_RUN_DIR 'results/m03-b6/november.json'
+uv run --directory backend --locked python -m app.modules.assets.batch_maintenance publish $manifest --reason '核实十一月清单及配套版本'
+uv run --directory backend --locked python -m app.modules.assets.batch_maintenance current --project sim-p001 --batch november --reason '设为该项目范围的当前普通批次'
+```
+
+`current` 以完整项目组合为键，多项目范围重复传入 `--project`。用 `--clear` 清除该范围的指定值。发布与指定当前批次分别执行。普通批次使用项目权限，登记为 `restricted: true` 的批次还需通过 `access <批次> <账号 UUID> grant --reason …` 授权。用 `revoke` 撤销该批次的读取权。命名异常批次在需求卡中显式查找并选用。
+
+工作台「需求卡」保存卡面批次和业务时点，可刷新或主动切换。确认时服务端按当前授权复核卡面选择，把清单绑定到不可变的需求版本。历史报告经相同的需求版本找到当时的清单及检查记录。报告系统发布含批次数据的正文或 PDF 时登记 `data_batch_fields`，读取时逐字段复核。
+
+可选的 `delivery_batch_id` 指向已登记的交付统计覆盖证据。统计批次的项目、业务时点、里程碑明细和变更历史须与清单配套。缺少覆盖证据的期间显示「覆盖待核实」。 [M03-B6 验收记录](design-docs/batch-reports/m03-b6.md)

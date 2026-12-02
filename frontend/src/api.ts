@@ -1,3 +1,6 @@
+import type { RuleDetail, RuleOptions, RuleRelease, RulesIndex } from './quality-rule-types';
+import type { BatchDraft, ConfirmedRequirement, RequirementSummary } from './DataBatchCard';
+
 export type Account = {
   id: string;
   username: string;
@@ -12,6 +15,13 @@ export type Sensitivity = 'public' | 'internal' | 'restricted';
 export type Project = { code: string; name: string; access: Access };
 export type ProjectField = { id: string; code: string; label: string; sensitivity: Sensitivity };
 export type AdminProject = { code: string; name: string; fields: ProjectField[] };
+export type AssetVersions = { asset_code: string; label: string; versions: string[] };
+export type AssetPreviewRow = { row_ref: string; values: Record<string, string | number | null> };
+export type AssetPreview = {
+  sampling: 'round_robin' | 'stable_id';
+  columns: { code: string; label: string }[];
+  rows: AssetPreviewRow[];
+};
 
 export type GrantKind = 'role' | 'permission' | 'project' | 'field';
 export type Grant = { kind: GrantKind; value: string; access: Access | null };
@@ -79,6 +89,21 @@ export const api = {
     send<Account>('/auth/password', { current_password, new_password }, { accountId }),
   logout: (accountId: string) => request<void>('/auth/logout', { method: 'POST', headers: { 'X-CXO-Account': accountId } }),
   projects: (signal: AbortSignal) => request<Project[]>('/projects', { signal }),
+  assets: (project_code: string, signal: AbortSignal) =>
+    request<AssetVersions[]>(`/assets?${new URLSearchParams({ project_code })}`, { signal }),
+  assetPreview: (asset: string, project_code: string, version: string, signal: AbortSignal) =>
+    request<AssetPreview>(`/assets/${encodeURIComponent(asset)}/preview?${new URLSearchParams({ project_code, version })}`, { signal }),
+  batchCards: (signal: AbortSignal) => request<RequirementSummary[]>('/requirements', { signal }),
+  createBatchCard: (accountId: string, project_codes: string[], goal: string) =>
+    send<BatchDraft>('/requirements', { project_codes, fields: { goal }, requires_data_batch: true }, { accountId }),
+  batchCard: (id: string, anomalies: boolean, signal: AbortSignal) =>
+    request<BatchDraft>(`/requirements/${encodeURIComponent(id)}/draft?include_anomalies=${anomalies}`, { signal }),
+  selectDataBatch: (accountId: string, id: string, revision: number, batch_id: string) =>
+    send<BatchDraft>(`/requirements/${encodeURIComponent(id)}/draft/data-batch`, { revision, batch_id }, { accountId, method: 'PUT' }),
+  confirmBatchCard: (accountId: string, id: string, revision: number) =>
+    send<ConfirmedRequirement>(`/requirements/${encodeURIComponent(id)}/confirm`, { revision }, { accountId }),
+  confirmedBatchCard: (id: string, version: number, signal: AbortSignal) =>
+    request<ConfirmedRequirement>(`/requirements/${encodeURIComponent(id)}/versions/${version}`, { signal }),
   accounts: (signal: AbortSignal) => request<Account[]>('/admin/accounts', { signal }),
   createAccount: (accountId: string, body: { username: string; reason: string }) =>
     send<Account>('/admin/accounts', body, { accountId }),
@@ -92,4 +117,14 @@ export const api = {
   grants: (id: string, signal: AbortSignal) =>
     request<Grant[]>(`/admin/grants?${new URLSearchParams({ account_id: id })}`, { signal }),
   changeGrant: (accountId: string, body: GrantChange) => send<void>('/admin/grants', body, { accountId }),
+  qualityRules: (signal: AbortSignal) => request<RulesIndex[]>('/admin/quality-rules', { signal }),
+  qualityRule: (asset: string, code: string, signal: AbortSignal) =>
+    request<RuleDetail>(`/admin/quality-rules/${encodeURIComponent(asset)}/${encodeURIComponent(code)}`, { signal }),
+  qualityRuleOptions: (asset: string, version: string, project_code: string, target: string | undefined, signal: AbortSignal) =>
+    request<RuleOptions>(`/admin/quality-rules/options?${new URLSearchParams({ asset, version, project_code, ...(target ? { target_asset: target } : {}) })}`, { signal }),
+  qualityRuleRelease: (asset: string, code: string, version: number, signal: AbortSignal) =>
+    request<RuleRelease>(`/admin/quality-rules/${encodeURIComponent(asset)}/${encodeURIComponent(code)}/releases/${version}`, { signal }),
+  qualityRuleAction: (accountId: string, asset: string, code: string, action: string, payload: object) =>
+    send(`/admin/quality-rules/${encodeURIComponent(asset)}/${encodeURIComponent(code)}/${action}`, payload,
+      { accountId, method: action === 'draft' ? 'PUT' : 'POST' }),
 };

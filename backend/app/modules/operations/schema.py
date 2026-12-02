@@ -45,6 +45,48 @@ RESOURCES_TABLES = {
     "review_task",
     "version_share",
 }
+ASSETS_REVISION = "0004_assets"
+ASSETS_TABLES = {
+    "asset_catalog",
+    "asset_delivery_history",
+    "asset_milestone",
+    "asset_production_batch",
+    "asset_project",
+    "asset_quality_record",
+    "asset_research_task",
+    "asset_source_project_mapping",
+}
+DELIVERY_REVISION = "0005_delivery_stats"
+DELIVERY_TABLES = {
+    "delivery_asset_project",
+    "delivery_asset_version",
+    "delivery_stat_batch",
+    "delivery_stat_scope",
+}
+PREVIEW_REVISION = "0006_asset_preview"
+PREVIEW_TABLES = {
+    "asset_preview_config",
+    "asset_template_row",
+    "asset_template_scope",
+    "asset_template_version",
+}
+QUALITY_RULE_REVISION = "0008_quality_rules"
+QUALITY_RULE_TABLES = {
+    "quality_field_catalog",
+    "quality_rule_draft",
+    "quality_rule_release",
+    "quality_rule_trial",
+}
+DATA_BATCH_REVISION = "0009_data_batches"
+DATA_BATCH_TABLES = {
+    "data_batch",
+    "data_batch_asset",
+    "data_batch_check",
+    "data_batch_current",
+    "data_batch_project",
+    "data_batch_reader",
+    "report_batch_check",
+}
 
 
 @dataclass(frozen=True)
@@ -100,6 +142,16 @@ def database_version(connection: Connection, scripts: ScriptDirectory) -> Schema
             required_tables = required_tables | IDENTITY_TABLES
         if RESOURCES_REVISION in supported:
             required_tables = required_tables | RESOURCES_TABLES
+        if ASSETS_REVISION in supported:
+            required_tables = required_tables | ASSETS_TABLES
+        if DELIVERY_REVISION in supported:
+            required_tables = required_tables | DELIVERY_TABLES
+        if PREVIEW_REVISION in supported:
+            required_tables = required_tables | PREVIEW_TABLES
+        if QUALITY_RULE_REVISION in supported:
+            required_tables = required_tables | QUALITY_RULE_TABLES
+        if DATA_BATCH_REVISION in supported:
+            required_tables = required_tables | DATA_BATCH_TABLES
         if not required_tables.issubset(inspector.get_table_names(schema)):
             return SchemaStatus("missing_tables", current, target)
         has_vector = connection.exec_driver_sql(

@@ -23,6 +23,7 @@ class RequirementVersion(Base):
     version_no: Mapped[int]
     project_codes: Mapped[list[str]] = mapped_column(ARRAY(Text))
     fields: Mapped[dict] = mapped_column(JSONB)
+    data_batch_id: Mapped[str | None] = mapped_column(Text)
     confirmed_by: Mapped[UUID] = mapped_column(ForeignKey("account.id"))
     confirmed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
@@ -37,6 +38,8 @@ class RequirementDraft(Base):
     base_version_id: Mapped[UUID | None] = mapped_column(ForeignKey("requirement_version.id"))
     project_codes: Mapped[list[str]] = mapped_column(ARRAY(Text))
     fields: Mapped[dict] = mapped_column(JSONB)
+    requires_data_batch: Mapped[bool]
+    data_batch_id: Mapped[str | None] = mapped_column(Text)
     attachment_version_ids: Mapped[list[UUID]] = mapped_column(ARRAY(Uuid))
 
 
@@ -96,6 +99,7 @@ class ReportVersion(Base):
     version_no: Mapped[int]
     requirement_version_id: Mapped[UUID] = mapped_column(ForeignKey("requirement_version.id"))
     sections: Mapped[dict] = mapped_column(JSONB)
+    data_batch_fields: Mapped[dict] = mapped_column(JSONB, server_default="{}")
     diagnosis_status: Mapped[str] = mapped_column(Text)
     pdf_digest: Mapped[str | None] = mapped_column(ForeignKey("file_blob.digest"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -9,8 +9,11 @@ import { accessNames, LoadFailure, Loading, PageHeading } from './ui';
 const AccountsPage = lazy(() => import('./Admin').then((module) => ({ default: module.AccountsPage })));
 const ProjectsPage = lazy(() => import('./Admin').then((module) => ({ default: module.ProjectsPage })));
 const GrantsPage = lazy(() => import('./Grants').then((module) => ({ default: module.GrantsPage })));
+const AssetPreviewPage = lazy(() => import('./AssetPreview').then((module) => ({ default: module.AssetPreviewPage })));
+const QualityRulesPage = lazy(() => import('./QualityRules').then((module) => ({ default: module.QualityRulesPage })));
+const BatchCards = lazy(() => import('./DataBatchCard').then((module) => ({ default: module.BatchCards })));
 
-const views = { projects: '我的项目', accounts: '账号管理', catalog: '项目管理', grants: '授权管理' } as const;
+const views = { projects: '我的项目', assets: '资产预览', requirements: '需求卡', accounts: '账号管理', catalog: '项目管理', grants: '授权管理', quality: '质量规则' } as const;
 type View = keyof typeof views;
 
 export function Workbench({ account, onLogout, loggingOut }: {
@@ -44,15 +47,15 @@ export function Workbench({ account, onLogout, loggingOut }: {
     </header>
     <aside className="workbench-sidebar">
       <nav className="workbench-nav" aria-label="工作台导航">
-        {navItem('projects')}
-        {isAdmin && <div className="admin-nav">{navItem('accounts')}{navItem('catalog')}{navItem('grants')}</div>}
+        {navItem('projects')}{navItem('assets')}{navItem('requirements')}
+        {isAdmin && <div className="admin-nav">{navItem('accounts')}{navItem('catalog')}{navItem('grants')}{navItem('quality')}</div>}
       </nav>
       <ServiceStatus />
     </aside>
     <main className="workbench-content">
       <Suspense fallback={<Loading />}>
-        {view === 'projects' || !isAdmin ? <ProjectDashboard /> : view === 'accounts' ?
-          <AccountsPage account={account} onOpenGrants={openGrants} /> : view === 'catalog' ? <ProjectsPage accountId={account.id} /> :
+        {view === 'assets' ? <AssetPreviewPage showRowReferences={isAdmin} /> : view === 'requirements' ? <BatchCards accountId={account.id} /> : view === 'projects' || !isAdmin ? <ProjectDashboard /> : view === 'accounts' ?
+          <AccountsPage account={account} onOpenGrants={openGrants} /> : view === 'catalog' ? <ProjectsPage accountId={account.id} /> : view === 'quality' ? <QualityRulesPage accountId={account.id} /> :
           <GrantsPage account={account} selectedAccount={selectedAccount} onSelectAccount={setSelectedAccount} />}
       </Suspense>
     </main>

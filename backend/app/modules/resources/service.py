@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from app.modules.assets import batch_store, batch_tools
 from app.modules.identity import access as identity
 from app.modules.identity.errors import IdentityError, invalid_input, not_found
 from app.modules.resources import access
@@ -220,8 +221,13 @@ def create_requirement(
     projects: Collection[str],
     fields: dict,
     attachments: Sequence[UUID],
+    *,
+    requires_data_batch: bool = False,
 ) -> RequirementDraft:
     _check_draft(session, actor_id, projects, attachments)
+    chosen = None
+    if requires_data_batch:
+        chosen = batch_store.batch_selection(session, actor_id, projects)["current"]
     requirement = Requirement(owner_id=actor_id)
     session.add(requirement)
     session.flush()
@@ -231,6 +237,8 @@ def create_requirement(
         project_codes=sorted(set(projects)),
         fields=fields,
         attachment_version_ids=list(attachments),
+        requires_data_batch=requires_data_batch,
+        data_batch_id=chosen["batch_id"] if chosen else None,
     )
     session.add(draft)
     return draft
@@ -241,6 +249,17 @@ def _require_revision(draft: RequirementDraft, revision: int) -> None:
         raise IdentityError("revision_conflict", "草稿已更新，请刷新后再提交", 409)
 
 
+def select_data_batch(session, actor_id, requirement_id, revision, batch_id) -> RequirementDraft:
+    draft = owned_draft(session, actor_id, requirement_id, write=True)
+    _require_revision(draft, revision)
+    if not draft.requires_data_batch:
+        raise invalid_input("当前需求卡未启用数据批次")
+    batch_store.require_selection(session, actor_id, draft.project_codes, batch_id)
+    draft.data_batch_id = batch_id
+    draft.revision += 1
+    return draft
+
+
 def update_requirement(
     session: Session,
     actor_id: UUID,
@@ -249,6 +268,8 @@ def update_requirement(
     projects: Collection[str],
     fields: dict,
     attachments: Sequence[UUID],
+    *,
+    requires_data_batch: bool | None = None,
 ) -> RequirementDraft:
     draft = owned_draft(session, actor_id, requirement_id, write=True)
     _require_revision(draft, revision)
@@ -256,6 +277,14 @@ def update_requirement(
     draft.project_codes = sorted(set(projects))
     draft.fields = fields
     draft.attachment_version_ids = list(attachments)
+    if requires_data_batch is not None and draft.requires_data_batch != requires_data_batch:
+        draft.requires_data_batch = requires_data_batch
+        chosen = (
+            batch_store.batch_selection(session, actor_id, projects)["current"]
+            if requires_data_batch
+            else None
+        )
+        draft.data_batch_id = chosen["batch_id"] if chosen else None
     draft.revision += 1
     return draft
 
@@ -265,6 +294,8 @@ def confirm_requirement(
 ) -> RequirementVersion:
     draft = owned_draft(session, actor_id, requirement_id, write=True)
     _require_revision(draft, revision)
+    if draft.requires_data_batch:
+        batch_store.require_selection(session, actor_id, draft.project_codes, draft.data_batch_id)
     _check_draft(session, actor_id, draft.project_codes, draft.attachment_version_ids)
     version = RequirementVersion(
         requirement_id=requirement_id,
@@ -273,6 +304,7 @@ def confirm_requirement(
         ),
         project_codes=list(draft.project_codes),
         fields=draft.fields,
+        data_batch_id=draft.data_batch_id,
         confirmed_by=actor_id,
     )
     session.add(version)
@@ -295,6 +327,8 @@ def publish_report(
     *,
     report_id: UUID | None = None,
     diagnosis_status: str,
+    data_check_ids: Sequence[UUID] | None = None,
+    data_batch_fields: dict[str, list[str]] | None = None,
     pdf: bytes | None = None,
     store: LocalBlobStore | None = None,
 ) -> ReportVersion:
@@ -308,6 +342,15 @@ def publish_report(
     ):
         raise not_found()
     access.require_read(session, actor_id, requirement)
+    if requirement_version.data_batch_id:
+        if (sections or pdf) and data_batch_fields is None:
+            raise invalid_input("批次报告须登记其正文和 PDF 使用的资产字段")
+        manifest = batch_store.read_manifest(
+            session, actor_id, requirement.projects, requirement_version.data_batch_id
+        )
+        batch_tools.require_batch_fields(session, actor_id, manifest, data_batch_fields or {})
+    elif data_batch_fields:
+        raise invalid_input("报告的需求版本未绑定数据批次")
     for document_id, field in sources:
         document = session.get(DocumentVersion, document_id)
         fields = (field,) if field else ()
@@ -333,11 +376,14 @@ def publish_report(
         version_no=_next_version(session, ReportVersion, ReportVersion.report_id, report.id),
         requirement_version_id=requirement_version.id,
         sections=sections,
+        data_batch_fields=data_batch_fields or {},
         diagnosis_status=diagnosis_status,
         pdf_digest=pdf_digest,
     )
     session.add(version)
     session.flush()
+    if requirement_version.data_batch_id or data_check_ids:
+        batch_tools.bind_report_checks(session, version.id, requirement_version.id, data_check_ids)
     session.add_all(
         ReportEvidence(
             report_version_id=version.id, document_version_id=document_id, field_code=field

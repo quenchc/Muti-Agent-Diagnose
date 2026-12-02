@@ -186,3 +186,50 @@ button { font: inherit; }
   .grant-toolbar .ant-select { flex-basis: 100%; }
   .page-heading { margin-bottom: 20px; }
 }
+.asset-preview { padding: 20px; }
+
+.asset-preview-filters {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: end;
+  gap: 16px;
+}
+
+.asset-preview-filters label {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+}
+
+.asset-preview-results {
+  min-width: 0;
+  grid-column: 1 / -1;
+}
+
+.asset-preview-summary {
+  margin: 4px 0 12px;
+}
+
+.quality-rule-panel { padding: 20px; margin-bottom: 16px; overflow-wrap: anywhere; }
+.quality-rule-panel h3 { margin: 20px 0 10px; }
+.quality-rule-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: 12px; align-items: end; margin: 8px 0; }
+.quality-rule-grid label, .quality-rule-field { display: grid; gap: 5px; min-width: 0; }
+.quality-rule-field { margin: 12px 0; }
+.quality-rule-heading, .quality-rule-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 12px 0; }
+.quality-rule-heading h2 { margin: 0; }
+.quality-rule-table { overflow-x: auto; }
+.quality-rule-table table { width: 100%; border-collapse: collapse; }
+.quality-rule-table th, .quality-rule-table td { border-bottom: 1px solid var(--line); padding: 8px; text-align: left; white-space: nowrap; }
+
+.batch-card { display: grid; gap: 14px; padding: 20px; margin-bottom: 16px; }
+.batch-card :is(h2, h3, p) { margin: 0; }
+.batch-card label { display: grid; min-width: 0; gap: 6px; }
+.batch-card-form { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); align-items: end; }
+.batch-card-form .ant-btn { justify-self: start; }
+.batch-card-header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.batch-card-binding { border-top: 1px solid var(--line); padding-top: 14px; display: grid; gap: 10px; justify-items: start; }
+
+@media (max-width: 700px) {
+  .asset-preview { padding: 16px; }
+  .asset-preview-filters { grid-template-columns: minmax(0, 1fr); }
+}
