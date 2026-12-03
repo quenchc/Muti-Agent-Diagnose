@@ -12,6 +12,7 @@ from app.modules.identity import access as identity
 from app.modules.identity.errors import invalid_input, not_found
 from app.modules.identity.models import ProjectGrant
 from app.modules.resources.models import (
+    KNOWLEDGE_VISIBILITY,
     Document,
     DocumentVersion,
     Report,
@@ -62,6 +63,8 @@ def project_access(
 
 def scope_for(session: Session, version: Version) -> VersionScope:
     if isinstance(version, DocumentVersion):
+        if version.visibility == KNOWLEDGE_VISIBILITY:
+            raise not_found()
         document = session.get(Document, version.document_id)
         if document is None:
             raise not_found()
@@ -139,6 +142,8 @@ def _fields_readable(
 def source_readable(
     session: Session, account_id: UUID, document: DocumentVersion, fields: Collection[str] = ()
 ) -> bool:
+    if document.visibility == KNOWLEDGE_VISIBILITY:
+        return False
     source = scope_for(session, document)
     return _base_read_allowed(session, account_id, source) and _fields_readable(
         session, account_id, source, fields
@@ -209,6 +214,7 @@ def search_documents(
         .join(Document, Document.id == DocumentVersion.document_id)
         .where(
             Document.project_code.in_(projects),
+            DocumentVersion.visibility != KNOWLEDGE_VISIBILITY,
             or_(
                 Document.owner_id == account_id,
                 DocumentVersion.visibility == "project",
@@ -249,6 +255,8 @@ def review_source_readable(
     permitted_attachment_ids: Collection[UUID],
     evidence_fields: Collection[str],
 ) -> bool:
+    if document.visibility == KNOWLEDGE_VISIBILITY:
+        return False
     source = scope_for(session, document)
     report_scope = scope_for(session, report)
     if not project_access(session, account_id, source.projects):

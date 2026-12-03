@@ -7,6 +7,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
 
+KNOWLEDGE_VISIBILITY = "knowledge"
+
 
 class Requirement(Base):
     __tablename__ = "requirement"

@@ -49,8 +49,10 @@ services:
   worker:
     <<: *backend
     pull_policy: never
-    command: ["celery", "-A", "app.worker:celery_app", "worker", "--loglevel=INFO", "--concurrency=1"]
-    environment: *backend-env
+    command: ["celery", "-A", "app.worker:celery_app", "worker", "--loglevel=INFO", "--concurrency=2", "--prefetch-multiplier=1", "--beat", "--schedule=/tmp/cxo-celerybeat"]
+    environment:
+      <<: *backend-env
+      CXO_MODEL_SERVICE_URL: http://model-svc:8001
     volumes: [*data-mount]
     depends_on:
       postgres:

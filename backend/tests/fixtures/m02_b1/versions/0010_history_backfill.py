@@ -3,7 +3,7 @@
 from alembic import op
 
 revision = "0010_history_backfill"
-down_revision = "0009_data_batches"
+down_revision = "0012_source_rules"
 branch_labels = None
 depends_on = None
 

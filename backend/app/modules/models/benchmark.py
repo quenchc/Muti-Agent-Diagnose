@@ -204,7 +204,7 @@ def _validate(report):
         "singleton_and_concurrency": len(report.get("concurrent", [])) == 3
         and all(isinstance(job, dict) for job in report["concurrent"])
         and isinstance(report.get("concurrent_ocr"), dict)
-        and report["queues"].keys() == {"embeddings", "rerank", "parse"}
+        and {"embeddings", "rerank", "parse"} <= report["queues"].keys()
         and all(queue["loads"] == queue["peak_active"] == 1 for queue in report["queues"].values()),
         "pdf": pdf["pages"] > 1
         and all(

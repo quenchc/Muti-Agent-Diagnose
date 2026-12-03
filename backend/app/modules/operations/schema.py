@@ -87,6 +87,12 @@ DATA_BATCH_TABLES = {
     "data_batch_reader",
     "report_batch_check",
 }
+KNOWLEDGE_REVISION = "0010_knowledge"
+KNOWLEDGE_TABLES = {"knowledge_document", "knowledge_version", "knowledge_region"}
+KNOWLEDGE_INDEX_REVISION = "0011_knowledge_index"
+KNOWLEDGE_INDEX_TABLES = {"knowledge_chunk", "knowledge_index", "knowledge_term"}
+SOURCE_REVISION = "0012_source_rules"
+SOURCE_TABLES = {"knowledge_source_rule", "knowledge_source_statement"}
 
 
 @dataclass(frozen=True)
@@ -152,6 +158,12 @@ def database_version(connection: Connection, scripts: ScriptDirectory) -> Schema
             required_tables = required_tables | QUALITY_RULE_TABLES
         if DATA_BATCH_REVISION in supported:
             required_tables = required_tables | DATA_BATCH_TABLES
+        if KNOWLEDGE_REVISION in supported:
+            required_tables = required_tables | KNOWLEDGE_TABLES
+        if KNOWLEDGE_INDEX_REVISION in supported:
+            required_tables = required_tables | KNOWLEDGE_INDEX_TABLES
+        if SOURCE_REVISION in supported:
+            required_tables = required_tables | SOURCE_TABLES
         if not required_tables.issubset(inspector.get_table_names(schema)):
             return SchemaStatus("missing_tables", current, target)
         has_vector = connection.exec_driver_sql(

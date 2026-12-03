@@ -5,10 +5,36 @@ from celery import Celery
 from celery.signals import worker_init
 
 from app.database import get_engine
+from app.modules.knowledge.index import run_pending
+from app.modules.knowledge.queue import process_next
 from app.modules.operations.schema import schema_status
 
 celery_app = Celery("cxo_diag", broker=os.environ["CELERY_BROKER_URL"])
-celery_app.conf.update(broker_connection_retry_on_startup=True)
+celery_app.conf.update(
+    broker_connection_retry_on_startup=True,
+    beat_schedule={
+        "parse-knowledge": {
+            "task": "knowledge.parse_next",
+            "schedule": 5.0,
+            "options": {"expires": 5},
+        },
+        "index-knowledge": {
+            "task": "knowledge.index_pending",
+            "schedule": 7.0,
+            "options": {"expires": 7},
+        },
+    },
+)
+
+
+@celery_app.task(name="knowledge.parse_next", ignore_result=True)
+def parse_knowledge():
+    process_next()
+
+
+@celery_app.task(name="knowledge.index_pending", ignore_result=True)
+def index_knowledge():
+    run_pending()
 
 
 @worker_init.connect

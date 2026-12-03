@@ -25,7 +25,7 @@ RESOURCES = "0003_resources"
 ASSETS = "0004_assets"
 DELIVERY = "0005_delivery_stats"
 PREVIEW = "0006_asset_preview"
-HEAD = "0009_data_batches"
+HEAD = "0012_source_rules"
 HISTORY_HEAD = "0010_history_backfill"
 LEGACY = (Path(__file__).resolve().parents[2] / "deploy/postgres/002-model-ledger.sql").read_text(
     encoding="utf-8"
@@ -131,6 +131,14 @@ def test_empty_database_upgrades_only_on_command(database):
             ("document_version",),
             ("field_grant",),
             ("file_blob",),
+            ("knowledge_chunk",),
+            ("knowledge_document",),
+            ("knowledge_index",),
+            ("knowledge_region",),
+            ("knowledge_source_rule",),
+            ("knowledge_source_statement",),
+            ("knowledge_term",),
+            ("knowledge_version",),
             ("model_call_ledger",),
             ("model_price",),
             ("permission_grant",),

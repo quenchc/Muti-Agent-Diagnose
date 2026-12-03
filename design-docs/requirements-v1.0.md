@@ -1657,7 +1657,7 @@ v0.4—v0.8 确认三指标、Ragas 页面、按需批量运行、人工核实�
 | D01 | 规模与口径已确认；分布与字段见 T-02、T-03、§15.4 |
 | D02 | 组件与流程已确认；解析上限与判据见 T-19—T-21；版本见 T-42 |
 | D03 | 定级与四类触发已确认；其余触发与负责人定位见 T-15、T-16 |
-| D04 | 范围与登记方式已确认；三份官方文本须在 M04-B4 发布前再次核验效力与适用事实 |
+| D04 | 范围与登记方式已确认；三份官方文本已于 2026-12-03 在 M04-B4 复核效力并确认模拟项目适用性（详见 M04-B4 验收记录） |
 | D05 | 状态与版本规则已确认；完整状态图见 §16 |
 | D06 | 角色例外已确认；共享撤销与接口见 T-14、§18 |
 | D07 | 卡片与报告策略已确认；字段与排版见 T-05、T-24 |
@@ -1691,8 +1691,12 @@ v0.4—v0.8 确认三指标、Ragas 页面、按需批量运行、人工核实�
 | report／report_version／report_evidence | id、requirement_id／id、report_id、version_no、requirement_version_id、sections、diagnosis_status、pdf_digest／id、report_version_id、document_version_id、field_code | 报告版本与证据绑定不可变；PDF 缓存按 T-37；后续 M06 关联 diagnosis_task_id |
 | version_share | id、requirement_version_id／document_version_id／report_version_id、recipient_id、shared_by、shared_at、revoked_at、revoked_by、revoke_reason | 恰好指向一个资源版本，同一版本与接收人仅保留一条有效共享，撤销与项目撤权保留记录（T-14、第 10 项） |
 | review_task／review_item／review_material／review_opinion | report_version_id／task_id、role、assignee_id／review_item_id、document_version_id／review_item_id、author_id、action、comments | 每版报告一条审核任务，同任务角色与审核人均唯一，意见不可变并绑定报告版本，材料按白名单限定 |
-| file_blob／document／document_version／clause | digest、byte_size／owner_id、project_code／document_id、version_no、filename、media_type、blob_digest、visibility、required_fields | 原件按 SHA-256 内容寻址存储，文档版本不可变；后续 M04 扩展 clause、来源与部分发布字段 |
-| chunk | document_version_id、clause_id、position、text、embedding、tsv | 随文档版本 |
+| file_blob／document／document_version | digest、byte_size／owner_id、project_code／document_id、version_no、filename、media_type、blob_digest、visibility、required_fields | 原件按 SHA-256 内容寻址存储，文档版本不可变；`knowledge` 可见性通过知识条款入口读取，原件仅供有权发布者校正 |
+| knowledge_document／knowledge_version／knowledge_region（clause） | document.id、current_version_no／document_version.id、batch_id、system_code、parse_state、revision／version_id、id、position、source、verification、published_at、disabled_at | 知识资料复用文档和文档版本标识。解析、适用系统、人工核实及发布范围随版本记录。条款标识为版本与区域的组合，检索和引用据此校验项目、字段及发布权限 |
+| knowledge_index／knowledge_chunk | version_id、revision、settings／id、version_id、region_id、position、text、locator、embedding、tsv | 索引记录对应版本修订及切分配置。片段记录层级、正文偏移及原文位置。只有现行索引与当前可读、已发布区域匹配时才参加检索 |
+| knowledge_term | version_id、region_id、system_name、canonical、aliases、quote、quote_start、disabled_at | 每条映射绑定已核实出处，适用系统随来源版本登记。解释和扩展均受项目、字段、发布及术语状态约束 |
+| knowledge_source_statement | version_id、region_id、topic、fact_key、source_kind、value、quote_start、valid_from、valid_until、reviewed、replaces | 声明绑定已发布条款与摘录。按事项、适用范围、有效期间及明确替代关系选择依据 |
+| knowledge_source_rule | topic、version_no、revision、config、trial、edited_by、published_by、published_at | 事项内版本唯一。发布要求同一账号的当前试运行，生效范围重叠且存在同级反向顺序时阻止发布 |
 | asset／asset_version／batch_manifest | asset_type、business_time、coverage_notes[] | 清单显式引用不可变版本（第 88 项） |
 | rule（risk／review／source／dq）／rule_version | type、scope、config、trial_run_id、published_by | 四类分开管理 |
 | eval_dataset／eval_case／eval_batch／eval_score／eval_review | case_version、frozen_config、score、validity | 第 51—70 项 |

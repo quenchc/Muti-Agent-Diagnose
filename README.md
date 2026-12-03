@@ -24,10 +24,12 @@ Windows 使用 Docker Desktop 的 WSL2 Linux 引擎。以下启动和维护命�
 ```bash
 export CXO_DATA_DIR="$PWD/.runtime/data"
 export CXO_BACKUP_DIR="$PWD/.runtime/backups"
-install -d -m 0700 "$CXO_DATA_DIR" "$CXO_BACKUP_DIR"
+export CXO_MODEL_CACHE="$PWD/.runtime/cache/models"
+export CXO_MODELS=1
+install -d -m 0700 "$CXO_DATA_DIR" "$CXO_BACKUP_DIR" "$CXO_MODEL_CACHE"
 test -e deploy/.env || (umask 077; printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 24)" > deploy/.env)
 
-bash tools/maint/compose.sh build api
+bash tools/maint/compose.sh build api model-svc
 bash tools/maint/compose.sh up -d --wait postgres
 bash tools/maint/compose.sh run --no-deps api python -m app.modules.operations.db upgrade
 bash tools/maint/compose.sh up --wait --wait-timeout 120
@@ -37,11 +39,11 @@ curl -fsS http://127.0.0.1:8000/health/ready
 
 API 绑定到 `127.0.0.1:8000`，可在 `deploy/.env` 中设置 `CXO_API_PORT`。`/health/live` 检查进程，`/health/ready` 核对数据库版本、pgvector、Redis 和运行目录。Compose 还检查 Worker 的 Celery ping 和模型服务的 CUDA 设备枚举。
 
-默认只给 `model-svc` 分配一个 NVIDIA GPU。
+默认只给 `model-svc` 分配一个 NVIDIA GPU。Docling 和 RapidOCR 固定使用 CPU 解析知识资料。
 
 PostgreSQL 和 Redis 使用 Compose 命名卷，Redis 开启 AOF。API 和 Worker 以当前 WSL 用户的 UID/GID 运行，共享 `CXO_DATA_DIR` 文件挂载。启动入口会解析符号链接并拒绝相同或嵌套的数据与备份目录。
 
-用 `bash tools/maint/compose.sh down` 停止服务并保留数据。换终端后，启动和维护前重新导出首次部署使用的 `CXO_DATA_DIR` 和 `CXO_BACKUP_DIR`，并使用建库时设置的数据库密码。CPU 部署同时重新导出 `CXO_GPU=0`。
+用 `bash tools/maint/compose.sh down` 停止服务并保留数据。换终端后，启动和维护前恢复首次部署的 `CXO_DATA_DIR`、`CXO_BACKUP_DIR`、`CXO_MODEL_CACHE` 和 `CXO_MODELS`，并使用建库时设置的数据库密码。CPU 部署同时重新导出 `CXO_GPU=0`。
 
 ### 数据库维护
 
@@ -51,7 +53,7 @@ PostgreSQL 和 Redis 使用 Compose 命名卷，Redis 开启 AOF。API 和 Worke
 
 ```bash
 bash tools/maint/compose.sh stop api worker
-bash tools/maint/compose.sh build api
+bash tools/maint/compose.sh build api model-svc
 bash tools/maint/compose.sh up -d --wait postgres
 bash tools/maint/compose.sh run --rm --no-deps api python -m app.modules.operations.db status
 bash tools/maint/compose.sh run --no-deps api python -m app.modules.operations.db upgrade
@@ -307,3 +309,55 @@ uv run --directory backend --locked python -m app.modules.assets.batch_maintenan
 工作台「需求卡」保存卡面批次和业务时点，可刷新或主动切换。确认时服务端按当前授权复核卡面选择，把清单绑定到不可变的需求版本。历史报告经相同的需求版本找到当时的清单及检查记录。报告系统发布含批次数据的正文或 PDF 时登记 `data_batch_fields`，读取时逐字段复核。
 
 可选的 `delivery_batch_id` 指向已登记的交付统计覆盖证据。统计批次的项目、业务时点、里程碑明细和变更历史须与清单配套。缺少覆盖证据的期间显示「覆盖待核实」。 [M03-B6 验收记录](design-docs/batch-reports/m03-b6.md)
+
+## M04-B1 知识资料导入与发布
+
+应用 `0010_knowledge` 迁移并按启动说明启用本地模型。具备 `publish_knowledge` 子权限及项目提交权限的管理员可从工作台「知识资料」批量导入，或为已有资料追加新版本。M03-B1 生成的模拟资料位于 `CXO_RUN_DIR/results/m03-b1/baseline/knowledge`，可选取文件导入并逐批核实。
+
+解析完成后，打开版本并对照原件核实条款和附表。工作台展示解析原文、质量提示、引用原句和位置。可跳到唯一目标，重新指向目标或补充必要依赖。发布时任选已核实区域，若依赖尚待核实或未在本次发布范围内，服务端会暂缓该条款。停用附表会同步停用仍依赖它的条款。
+
+项目读者可通过 `GET /api/v1/documents/{id}/versions/{version_no}/clauses` 读取对应版本已发布条款。追加版本时，首次发布后才更新现行版本。历史版本仍按当时的版本号查询，每次读取复核当前授权及条款停用状态。 [M04-B1 验收记录](design-docs/batch-reports/m04-b1.md)
+
+## M04-B2 知识索引与术语表
+
+应用 `0011_knowledge_index` 后，Worker 自动为当前已发布的条款构建关键词及 BGE-M3 向量索引。片段随文档版本记录章节标题、核实正文偏移及可用原文位置。资料换版、停用或授权变化后，下一次查询按现行发布范围和当前项目、字段权限复核。
+
+`POST /api/v1/knowledge/search` 接受 `query` 和可选的 `channel`（`keyword`、`vector`、`both`），各路最多返回 50 条。`project_codes` 和 `system_code` 可限定本次范围，`context_project_codes` 和 `context_system_code` 承接已知会话范围。若返回 `needs_clarification`，候选为空，`options` 给出可读的项目、系统和术语含义。选定后用原问题及该选项的项目、系统重新查询。
+
+上传时可指定适用系统编号。发布人可通过 `/api/v1/admin/knowledge/versions/{version_id}/terms` 查询和登记已核实的词条，携带区域编号 `region_id`、术语 `canonical`、`aliases`、`system_name` 及来源摘录 `quote`。摘录在条款中重复时需补充 `quote_start`。词条停用入口为 `DELETE` 同路径加词条 ID。
+
+以下命令生成两份模拟系统资料及术语清单。导入时使用清单中的系统编号，核实发布后用相应的条款编号登记。
+
+```powershell
+. ./tools/maint/use-d-workspace.ps1
+$glossary = Join-Path $env:CXO_RUN_DIR 'results/m04-b2/glossary'
+uv run --directory backend --locked python -m tools.m04_b2 $glossary
+```
+
+独立关键词与向量候选供后续融合使用。 [M04-B2 验收记录](design-docs/batch-reports/m04-b2.md)
+
+## M04-B3 混合检索与引用
+
+`POST /api/v1/knowledge/retrieve` 接受原问题和与独立检索相同的项目、系统范围。两路候选经 RRF 取前 30，补入有权读取的直接邻段，以本地 BGE 重排统一打分。正常请求默认邻段开启，最多返回 12 个片段及 8,000 个证据文本 token。`context_text` 是已计数的完整证据字符串。`trace` 按阶段返回片段标识、正文偏移、融合名次、邻段来源和重排分数。
+
+证据计数使用固定版本的 DeepSeek V4.1 Flash tokenizer。离线部署可将 `tokenizer.json` 放入 `CXO_MODEL_CACHE/weights/DeepSeek-V4.1-Flash/517ef625df97ec57aadc91b67506a57c20fdc5bb/`。启动时模型服务仍按需加载，读取后核对 SHA-256。 [官方 tokenizer](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/517ef625df97ec57aadc91b67506a57c20fdc5bb/tokenizer.json)
+
+每条证据的 `citation.read_url` 固定资料版本、条款以及核实正文偏移。阅读接口返回该条的已发布正文、定位和仍有权读取的附表入口。遇到无法唯一定位的摘录，证据标记为 `needs_verification`，仅靠该证据的结论保持待确认。
+
+对照工具 `python -m tools.m04_b3 <API 地址> <案例 JSON> <结果 JSON>` 使用 `CXO_EVAL_USER` 和 `CXO_EVAL_PASSWORD` 登录。案例含 `id`、`query` 和按版本及出处核实的 `facts`。逐题保存两种邻段设置的阶段覆盖、最终上下文覆盖、证据文本 token 数及 GPU 重排用量。模型调用及收费使用量在后续问答入口联验。 [M04-B3 验收记录](design-docs/batch-reports/m04-b3.md)
+
+## M04-B4 来源规则与检索问答集
+
+工作台「来源规则」供持有 `publish_source_rules` 权限的管理员维护。选择事项、项目范围、生效期和来源顺序，保存草稿后可选取样例查看采用依据的变化。有同级冲突时，页面显示可见规则、重叠范围和样例。划分适用范围或登记替代关系后，重新试运行才能发布。
+
+知识发布人可在 `POST /api/v1/admin/knowledge/versions/{version_id}/source-statements` 登记条款中的具体说法，携带 `region_id`、`topic`、`fact_key`、`source_kind`、`value`、`quote` 和 `valid_from`。需要指定摘录起点、截止日、能力说明审核状态或明确被替代声明时，分别传 `quote_start`、`valid_until`、`reviewed` 或 `replaces`。
+
+`POST /api/v1/knowledge/sources/resolve` 接受 `as_of` 和逐项的 `facts`。每项包括 `project_code`、`topic`、`fact_key` 及可选的 `system_code`。结果列明采用和待核实说法、固定版本引用、规则版本及核实途径。预置事项为 `capability`（系统能力）、`field`（字段口径）和 `access`（访问权限）。
+
+```powershell
+. ./tools/maint/use-d-workspace.ps1
+$reviewRoot = Join-Path $env:CXO_RUN_DIR 'results/m04-b4/qa-review-v2'
+uv run --directory backend --locked --offline python -m tools.m04_b4_eval $reviewRoot validate
+```
+
+新批次使用空目录执行 `generate`。逐题核对问题、参考答案、必要事实、证据版本与语言及可见范围，修订后执行 `review <题号> --reviewer <人工复核人> --decision approve --note <复核依据>`，有问题的题可记录 `reject`。题目变更会使旧签核失效。对应分组全部签核后，`freeze <development|acceptance> <输出文件>` 固定题目、源文档、版本摘要和复核记录。当前 180 题已完成签核并冻结至 `CXO_RUN_DIR/results/m04-b4/frozen-development.json` 与 `frozen-acceptance.json`，验收集参考答案仅供评测人使用；D04 项目适用性及后续跨模块联验清单见 [M04-B4 验收记录](design-docs/batch-reports/m04-b4.md)。

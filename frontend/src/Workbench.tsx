@@ -12,8 +12,10 @@ const GrantsPage = lazy(() => import('./Grants').then((module) => ({ default: mo
 const AssetPreviewPage = lazy(() => import('./AssetPreview').then((module) => ({ default: module.AssetPreviewPage })));
 const QualityRulesPage = lazy(() => import('./QualityRules').then((module) => ({ default: module.QualityRulesPage })));
 const BatchCards = lazy(() => import('./DataBatchCard').then((module) => ({ default: module.BatchCards })));
+const KnowledgePage = lazy(() => import('./Knowledge').then((module) => ({ default: module.KnowledgePage })));
+const SourceRulesPage = lazy(() => import('./SourceRules').then((module) => ({ default: module.SourceRulesPage })));
 
-const views = { projects: '我的项目', assets: '资产预览', requirements: '需求卡', accounts: '账号管理', catalog: '项目管理', grants: '授权管理', quality: '质量规则' } as const;
+const views = { projects: '我的项目', assets: '资产预览', requirements: '需求卡', accounts: '账号管理', catalog: '项目管理', grants: '授权管理', quality: '质量规则', knowledge: '知识资料', sourceRules: '来源规则' } as const;
 type View = keyof typeof views;
 
 export function Workbench({ account, onLogout, loggingOut }: {
@@ -48,14 +50,14 @@ export function Workbench({ account, onLogout, loggingOut }: {
     <aside className="workbench-sidebar">
       <nav className="workbench-nav" aria-label="工作台导航">
         {navItem('projects')}{navItem('assets')}{navItem('requirements')}
-        {isAdmin && <div className="admin-nav">{navItem('accounts')}{navItem('catalog')}{navItem('grants')}{navItem('quality')}</div>}
+        {isAdmin && <div className="admin-nav">{navItem('accounts')}{navItem('catalog')}{navItem('grants')}{navItem('quality')}{navItem('knowledge')}{navItem('sourceRules')}</div>}
       </nav>
       <ServiceStatus />
     </aside>
     <main className="workbench-content">
       <Suspense fallback={<Loading />}>
         {view === 'assets' ? <AssetPreviewPage showRowReferences={isAdmin} /> : view === 'requirements' ? <BatchCards accountId={account.id} /> : view === 'projects' || !isAdmin ? <ProjectDashboard /> : view === 'accounts' ?
-          <AccountsPage account={account} onOpenGrants={openGrants} /> : view === 'catalog' ? <ProjectsPage accountId={account.id} /> : view === 'quality' ? <QualityRulesPage accountId={account.id} /> :
+          <AccountsPage account={account} onOpenGrants={openGrants} /> : view === 'catalog' ? <ProjectsPage accountId={account.id} /> : view === 'quality' ? <QualityRulesPage accountId={account.id} /> : view === 'knowledge' ? <KnowledgePage accountId={account.id} /> : view === 'sourceRules' ? <SourceRulesPage accountId={account.id} /> :
           <GrantsPage account={account} selectedAccount={selectedAccount} onSelectAccount={setSelectedAccount} />}
       </Suspense>
     </main>

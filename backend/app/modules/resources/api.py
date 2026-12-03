@@ -26,7 +26,7 @@ from app.modules.resources.models import (
     RequirementVersion,
     VersionShare,
 )
-from app.modules.resources.storage import BlobTooLarge, BlobUnavailable, configured_store
+from app.modules.resources.storage import BlobUnavailable, configured_store
 
 router = APIRouter(prefix=PREFIX, dependencies=[Depends(require_same_origin)])
 
@@ -38,9 +38,7 @@ Filename = Annotated[str, Query(min_length=1, max_length=240)]
 class DraftPayload(Payload):
     project_codes: Annotated[list[ProjectCode], Field(min_length=1)]
     fields: dict
-    attachment_version_ids: Annotated[list[UUID], Field(max_length=service.MAX_ATTACHMENTS)] = (
-        Field(default_factory=list)
-    )
+    attachment_version_ids: list[UUID] = Field(default_factory=list)
     requires_data_batch: bool = False
 
 
@@ -169,7 +167,7 @@ async def _read_upload(request: Request) -> BytesIO:
     content = BytesIO()
     async for chunk in request.stream():
         if content.tell() + len(chunk) > service.MAX_FILE_BYTES:
-            raise BlobTooLarge("Attachment exceeds byte limit")
+            raise service.attachment_size_error()
         content.write(chunk)
     content.seek(0)
     return content

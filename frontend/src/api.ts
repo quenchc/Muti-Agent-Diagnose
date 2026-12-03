@@ -46,10 +46,10 @@ export function errorMessage(error: unknown) {
   return error instanceof ApiError ? error.message : '无法连接 API，请稍后重试。';
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers);
   headers.set('Accept', 'application/json');
-  if (options.body) headers.set('Content-Type', 'application/json');
+  if (options.body && !(options.body instanceof FormData)) headers.set('Content-Type', 'application/json');
   const response = await fetch(`/api/v1${path}`, {
     ...options,
     credentials: 'same-origin',
@@ -75,7 +75,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   return body as T;
 }
 
-function send<T>(path: string, body: object, options: { accountId?: string; method?: string } = {}) {
+export function send<T>(path: string, body: object, options: { accountId?: string; method?: string } = {}) {
   return request<T>(path, {
     method: options.method ?? 'POST', body: JSON.stringify(body),
     headers: options.accountId ? { 'X-CXO-Account': options.accountId } : undefined,

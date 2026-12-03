@@ -11,6 +11,8 @@ from sqlalchemy.orm import Session
 from app.modules.assets import batch_store, batch_tools
 from app.modules.identity import access as identity
 from app.modules.identity.errors import IdentityError, invalid_input, not_found
+from app.modules.knowledge.formats import ATTACHMENT_BYTES, ParseRejected, inspect_file
+from app.modules.knowledge.models import KnowledgeDocument
 from app.modules.resources import access
 from app.modules.resources.models import (
     Document,
@@ -24,10 +26,10 @@ from app.modules.resources.models import (
     RequirementDraft,
     RequirementVersion,
 )
-from app.modules.resources.storage import BlobTooLarge, BlobUnavailable, LocalBlobStore
+from app.modules.resources.storage import BlobUnavailable, LocalBlobStore
 
 MAX_ATTACHMENTS = 10
-MAX_FILE_BYTES = 20 * 1024**2
+MAX_FILE_BYTES = ATTACHMENT_BYTES
 MAX_ATTACHMENT_BYTES = 100 * 1024**2
 MEDIA_TYPES = {
     ".pdf": "application/pdf",
@@ -42,7 +44,13 @@ MEDIA_TYPES = {
 }
 
 
-def _media_type(filename: str) -> str:
+def attachment_size_error() -> IdentityError:
+    return IdentityError(
+        "attachment_too_large", "需求附件单件不得超过 20 MiB，请压缩或拆分后重试", 413
+    )
+
+
+def media_type_for_filename(filename: str) -> str:
     if (
         not filename.strip()
         or len(filename) > 240
@@ -95,13 +103,20 @@ def _write_document_version(
     visibility: str,
     required_fields: Collection[str],
 ) -> DocumentVersion:
-    media_type = _media_type(filename)
+    media_type = media_type_for_filename(filename)
     if visibility not in {"private", "project"} or (
         required_fields
         and not set(required_fields)
         <= identity.readable_fields(session, actor_id, document.project_code)
     ):
         raise not_found()
+    stream.seek(0, 2)
+    if stream.tell() > MAX_FILE_BYTES:
+        raise attachment_size_error()
+    try:
+        inspect_file(filename, stream, knowledge=False)
+    except ParseRejected as error:
+        raise invalid_input(str(error)) from None
     blob = save_blob(session, store, stream, max_bytes=MAX_FILE_BYTES)
     version = DocumentVersion(
         document_id=document.id,
@@ -162,6 +177,7 @@ def append_document(
     if (
         document is None
         or document.owner_id != actor_id
+        or session.get(KnowledgeDocument, document_id) is not None
         or not identity.can_access_project(session, actor_id, document.project_code, write=True)
     ):
         raise not_found()
@@ -196,8 +212,10 @@ def _check_draft(
 ) -> None:
     if not access.project_access(session, actor_id, projects, write=True):
         raise not_found()
-    if len(attachments) > MAX_ATTACHMENTS or len(set(attachments)) != len(attachments):
-        raise invalid_input("每份需求最多绑定 10 个不同附件版本")
+    if len(attachments) > MAX_ATTACHMENTS:
+        raise invalid_input("每份需求最多绑定 10 个附件，请移除多余附件后提交")
+    if len(set(attachments)) != len(attachments):
+        raise invalid_input("同一附件版本只能绑定一次，请移除重复项")
     byte_size = 0
     for item in attachments:
         document = session.get(DocumentVersion, item)
@@ -212,7 +230,9 @@ def _check_draft(
             raise BlobUnavailable("Missing attachment metadata")
         byte_size += blob.byte_size
     if byte_size > MAX_ATTACHMENT_BYTES:
-        raise BlobTooLarge("Attachment batch exceeds byte limit")
+        raise IdentityError(
+            "attachment_too_large", "每份需求附件合计不得超过 100 MiB，请移除或压缩附件", 413
+        )
 
 
 def create_requirement(

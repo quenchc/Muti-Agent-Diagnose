@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from app.modules.identity import audit, security
 from app.modules.identity.admin import lock_admin_changes
 from app.modules.identity.errors import invalid_input, not_found
+from app.modules.knowledge.models import KnowledgeDocument
 from app.modules.resources import access
 from app.modules.resources.models import (
     Document,
@@ -73,6 +74,8 @@ def _scope_shares(session: Session, actor_id: UUID, kind: access.Kind, resource_
     else:
         root = Document if kind == "documents" else Requirement
         container = session.get(root, resource_id)
+        if kind == "documents" and session.get(KnowledgeDocument, resource_id) is not None:
+            raise not_found()
     if container is None or container.owner_id != actor_id:
         raise not_found()
     model, key, share_key = access.VERSIONS[kind]
