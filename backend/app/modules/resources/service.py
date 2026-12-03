@@ -4,11 +4,12 @@ from pathlib import PurePosixPath
 from typing import BinaryIO
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.modules.assets import batch_store, batch_tools
+from app.modules.diagnosis.models import DiagnosisTask, Intake
 from app.modules.identity import access as identity
 from app.modules.identity.errors import IdentityError, invalid_input, not_found
 from app.modules.knowledge.formats import ATTACHMENT_BYTES, ParseRejected, inspect_file
@@ -199,12 +200,24 @@ def owned_draft(
     requirement = session.get(Requirement, requirement_id, with_for_update=write)
     if requirement is None or requirement.owner_id != actor_id:
         raise not_found()
+    if session.scalar(
+        diagnosis_requirements().where(RequirementVersion.requirement_id == requirement_id)
+    ):
+        raise not_found()
     draft = session.get(RequirementDraft, requirement_id, with_for_update=write)
     if draft is None or not access.project_access(
         session, actor_id, draft.project_codes, write=write
     ):
         raise not_found()
     return draft
+
+
+def diagnosis_requirements():
+    task = select(DiagnosisTask.id).where(
+        DiagnosisTask.requirement_version_id == RequirementVersion.id
+    )
+    follow_up = select(Intake.id).where(Intake.base_version_id == RequirementVersion.id)
+    return select(RequirementVersion.requirement_id).where(or_(task.exists(), follow_up.exists()))
 
 
 def _check_draft(
@@ -314,27 +327,48 @@ def confirm_requirement(
 ) -> RequirementVersion:
     draft = owned_draft(session, actor_id, requirement_id, write=True)
     _require_revision(draft, revision)
-    if draft.requires_data_batch:
+    if draft.requires_data_batch and not draft.data_batch_id:
         batch_store.require_selection(session, actor_id, draft.project_codes, draft.data_batch_id)
-    _check_draft(session, actor_id, draft.project_codes, draft.attachment_version_ids)
+    version = append_requirement_version(
+        session,
+        actor_id,
+        requirement_id,
+        draft.project_codes,
+        draft.fields,
+        draft.attachment_version_ids,
+        draft.data_batch_id,
+    )
+    draft.base_version_id = version.id
+    draft.revision += 1
+    return version
+
+
+def append_requirement_version(
+    session, actor_id, requirement_id, projects, fields, attachment_ids, batch_id
+) -> RequirementVersion:
+    """Write an immutable version under the owning requirement lock."""
+    requirement = session.get(Requirement, requirement_id, with_for_update=True)
+    if requirement is None or requirement.owner_id != actor_id:
+        raise not_found()
+    _check_draft(session, actor_id, projects, attachment_ids)
+    if batch_id:
+        batch_store.require_selection(session, actor_id, projects, batch_id)
     version = RequirementVersion(
         requirement_id=requirement_id,
         version_no=_next_version(
             session, RequirementVersion, RequirementVersion.requirement_id, requirement_id
         ),
-        project_codes=list(draft.project_codes),
-        fields=draft.fields,
-        data_batch_id=draft.data_batch_id,
+        project_codes=list(projects),
+        fields=fields,
+        data_batch_id=batch_id,
         confirmed_by=actor_id,
     )
     session.add(version)
     session.flush()
     session.add_all(
         RequirementAttachment(requirement_version_id=version.id, document_version_id=attachment)
-        for attachment in draft.attachment_version_ids
+        for attachment in attachment_ids
     )
-    draft.base_version_id = version.id
-    draft.revision += 1
     return version
 
 
@@ -410,4 +444,7 @@ def publish_report(
         )
         for document_id, field in sources
     )
+    from app.modules.diagnosis.progress import report_published
+
+    report_published(session, version)
     return version

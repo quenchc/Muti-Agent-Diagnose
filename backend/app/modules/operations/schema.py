@@ -93,6 +93,12 @@ KNOWLEDGE_INDEX_REVISION = "0011_knowledge_index"
 KNOWLEDGE_INDEX_TABLES = {"knowledge_chunk", "knowledge_index", "knowledge_term"}
 SOURCE_REVISION = "0012_source_rules"
 SOURCE_TABLES = {"knowledge_source_rule", "knowledge_source_statement"}
+QA_REVISION = "0013_question_answering"
+QA_TABLES = {"qa_session", "qa_question", "qa_attempt"}
+INTAKE_REVISION = "0014_diagnosis_intake"
+INTAKE_TABLES = {"diagnosis_intake", "diagnosis_task", "qa_session_attachment"}
+PROGRESS_REVISION = "0016_diagnosis_progress"
+PROGRESS_TABLES = {"diagnosis_event"}
 
 
 @dataclass(frozen=True)
@@ -164,6 +170,12 @@ def database_version(connection: Connection, scripts: ScriptDirectory) -> Schema
             required_tables = required_tables | KNOWLEDGE_INDEX_TABLES
         if SOURCE_REVISION in supported:
             required_tables = required_tables | SOURCE_TABLES
+        if QA_REVISION in supported:
+            required_tables = required_tables | QA_TABLES
+        if INTAKE_REVISION in supported:
+            required_tables = required_tables | INTAKE_TABLES
+        if PROGRESS_REVISION in supported:
+            required_tables = required_tables | PROGRESS_TABLES
         if not required_tables.issubset(inspector.get_table_names(schema)):
             return SchemaStatus("missing_tables", current, target)
         has_vector = connection.exec_driver_sql(

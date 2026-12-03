@@ -43,8 +43,14 @@ def _expire_pending(connection: Connection) -> int:
 
 
 class PostgresLedger:
-    def __init__(self, connect: Callable[[], Connection] = database_connection):
+    def __init__(
+        self,
+        connect: Callable[[], Connection] = database_connection,
+        *,
+        dispatch_guard: Callable[[], None] | None = None,
+    ):
         self.connect = connect
+        self.dispatch_guard = dispatch_guard
 
     def dispatch(self, scope: CallScope, attempt: int, input_ceiling: int, output_ceiling: int):
         if not 1 <= attempt <= 3 or min(input_ceiling, output_ceiling) < 1:
@@ -69,6 +75,10 @@ class PostgresLedger:
                     if previous != (True,):
                         raise DispatchBlocked("previous_attempt_not_retryable")
                 self._reserve(connection, scope, attempt, input_ceiling, output_ceiling)
+                if self.dispatch_guard is not None:
+                    # If authorization changed while waiting for the budget lock, roll back
+                    # the unsent reservation before returning to the gateway.
+                    self.dispatch_guard()
         if existing is not None:
             raise DispatchBlocked(f"attempt_already_registered:{existing[0]}")
 

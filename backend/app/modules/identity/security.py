@@ -133,23 +133,29 @@ def login(session: Session, username: str, password: str) -> tuple[Account, str]
     return account, _new_session(session, account.id, when)
 
 
-def authenticated(session: Session, token: str, *, allow_password_change: bool = False) -> Account:
+def authenticated(
+    session: Session,
+    token: str,
+    *,
+    allow_password_change: bool = False,
+    refresh_activity: bool = True,
+) -> Account:
     if not TOKEN_PATTERN.fullmatch(token):
         raise required_authentication()
     digest = _token_digest(token)
     subject = select(AuthSession.account_id).where(AuthSession.token_digest == digest)
-    account = session.scalar(
-        select(Account).where(Account.id == subject.scalar_subquery()).with_for_update()
-    )
+    query = select(Account).where(Account.id == subject.scalar_subquery())
+    account = session.scalar(query.with_for_update() if refresh_activity else query)
     if account is None or not account.active or account.password_hash is None:
         raise required_authentication()
     when = now()
-    active_session = session.get(AuthSession, digest, with_for_update=True)
+    active_session = session.get(AuthSession, digest, with_for_update=refresh_activity)
     if active_session is None or when - active_session.last_seen_at >= SESSION_IDLE:
         raise required_authentication()
     if account.must_change_password and not allow_password_change:
         raise IdentityError("password_change_required", "请先修改初始口令", 403)
-    active_session.last_seen_at = max(when, active_session.last_seen_at)
+    if refresh_activity:
+        active_session.last_seen_at = max(when, active_session.last_seen_at)
     return account
 
 

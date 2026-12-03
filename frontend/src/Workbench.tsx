@@ -14,8 +14,11 @@ const QualityRulesPage = lazy(() => import('./QualityRules').then((module) => ({
 const BatchCards = lazy(() => import('./DataBatchCard').then((module) => ({ default: module.BatchCards })));
 const KnowledgePage = lazy(() => import('./Knowledge').then((module) => ({ default: module.KnowledgePage })));
 const SourceRulesPage = lazy(() => import('./SourceRules').then((module) => ({ default: module.SourceRulesPage })));
+const QuestionAnswering = lazy(() => import('./QuestionAnswering').then((module) => ({ default: module.QuestionAnswering })));
+const DiagnosisIntake = lazy(() => import('./DiagnosisIntake').then((module) => ({ default: module.DiagnosisIntake })));
+const ReportRedrafting = lazy(() => import('./ReportRedrafting').then((module) => ({ default: module.ReportRedrafting })));
 
-const views = { projects: '我的项目', assets: '资产预览', requirements: '需求卡', accounts: '账号管理', catalog: '项目管理', grants: '授权管理', quality: '质量规则', knowledge: '知识资料', sourceRules: '来源规则' } as const;
+const views = { projects: '我的项目', qa: '通用问答', diagnosis: '正式诊断', reports: '诊断报告', assets: '资产预览', requirements: '需求卡', accounts: '账号管理', catalog: '项目管理', grants: '授权管理', quality: '质量规则', knowledge: '知识资料', sourceRules: '来源规则' } as const;
 type View = keyof typeof views;
 
 export function Workbench({ account, onLogout, loggingOut }: {
@@ -25,6 +28,8 @@ export function Workbench({ account, onLogout, loggingOut }: {
 }) {
   const [view, setView] = useState<View>('projects');
   const [selectedAccount, setSelectedAccount] = useState<string>();
+  const [selectedIntake, setSelectedIntake] = useState<string>();
+  const [qaSession, setQaSession] = useState<string>();
   const isAdmin = account.roles.includes('admin');
 
   function openGrants(id: string) {
@@ -49,14 +54,24 @@ export function Workbench({ account, onLogout, loggingOut }: {
     </header>
     <aside className="workbench-sidebar">
       <nav className="workbench-nav" aria-label="工作台导航">
-        {navItem('projects')}{navItem('assets')}{navItem('requirements')}
+        {navItem('projects')}{navItem('qa')}{navItem('diagnosis')}{navItem('reports')}{navItem('assets')}{navItem('requirements')}
         {isAdmin && <div className="admin-nav">{navItem('accounts')}{navItem('catalog')}{navItem('grants')}{navItem('quality')}{navItem('knowledge')}{navItem('sourceRules')}</div>}
       </nav>
       <ServiceStatus />
     </aside>
     <main className="workbench-content">
       <Suspense fallback={<Loading />}>
-        {view === 'assets' ? <AssetPreviewPage showRowReferences={isAdmin} /> : view === 'requirements' ? <BatchCards accountId={account.id} /> : view === 'projects' || !isAdmin ? <ProjectDashboard /> : view === 'accounts' ?
+        {view === 'qa' ? <QuestionAnswering accountId={account.id} initialSessionId={qaSession} onDiagnose={(id, sessionId) => {
+          setSelectedIntake(id);
+          setQaSession(sessionId);
+          setView('diagnosis');
+        }} /> : view === 'diagnosis' ? <DiagnosisIntake accountId={account.id} selected={selectedIntake} onSelect={setSelectedIntake} onQuestion={(id) => {
+          setQaSession(id);
+          setView('qa');
+        }} /> : view === 'reports' ? <ReportRedrafting accountId={account.id} onDraft={(id) => {
+          setSelectedIntake(id);
+          setView('diagnosis');
+        }} /> : view === 'assets' ? <AssetPreviewPage showRowReferences={isAdmin} /> : view === 'requirements' ? <BatchCards accountId={account.id} /> : view === 'projects' || !isAdmin ? <ProjectDashboard /> : view === 'accounts' ?
           <AccountsPage account={account} onOpenGrants={openGrants} /> : view === 'catalog' ? <ProjectsPage accountId={account.id} /> : view === 'quality' ? <QualityRulesPage accountId={account.id} /> : view === 'knowledge' ? <KnowledgePage accountId={account.id} /> : view === 'sourceRules' ? <SourceRulesPage accountId={account.id} /> :
           <GrantsPage account={account} selectedAccount={selectedAccount} onSelectAccount={setSelectedAccount} />}
       </Suspense>

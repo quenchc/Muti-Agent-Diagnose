@@ -151,7 +151,16 @@ class Resolution:
     options: list[dict]
 
 
-def resolve(session, actor_id, query, *, projects=(), system_code=None, context_system_code=None):
+def resolve(
+    session,
+    actor_id,
+    query,
+    *,
+    projects=(),
+    system_code=None,
+    context_system_code=None,
+    context_project_code=None,
+):
     scope = published_scope(actor_id)
     if projects:
         scope = scope.where(scope.selected_columns.project_code.in_(projects))
@@ -167,10 +176,12 @@ def resolve(session, actor_id, query, *, projects=(), system_code=None, context_
             .where(sources.c.system_code.is_not(None), KnowledgeTerm.disabled_at.is_(None))
         )
     )
-    visible = session.execute(
-        select(sources.c.project_code, sources.c.system_code)
-        .where(sources.c.system_code.is_not(None))
-        .distinct()
+    visible = set(
+        session.execute(
+            select(sources.c.project_code, sources.c.system_code)
+            .where(sources.c.system_code.is_not(None))
+            .distinct()
+        ).tuples()
     )
     mentioned = {(project, code) for project, code in visible if surface_matches(query, code)}
     mentioned.update(
@@ -183,7 +194,12 @@ def resolve(session, actor_id, query, *, projects=(), system_code=None, context_
         project, selected = next(iter(mentioned))
         projects = (project,)
     elif not mentioned and context_system_code:
-        selected = normal(context_system_code)
+        context = normal(context_system_code)
+        selected = None
+        if context_project_code is None:
+            selected = context
+        elif (context_project_code, context) in visible:
+            selected, projects = context, (context_project_code,)
     else:
         selected = None
     recognized = defaultdict(list)

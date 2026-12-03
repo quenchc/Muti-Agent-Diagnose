@@ -201,6 +201,7 @@ def list_batch_drafts(request: Request):
                 Requirement.owner_id == actor.id,
                 RequirementDraft.requires_data_batch.is_(True),
                 cast(RequirementDraft.project_codes, ARRAY(Text)).contained_by(projects),
+                RequirementDraft.requirement_id.not_in(service.diagnosis_requirements()),
             )
             .order_by(RequirementDraft.revision.desc(), RequirementDraft.requirement_id)
             .limit(100)

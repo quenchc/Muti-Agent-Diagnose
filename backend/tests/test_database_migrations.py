@@ -2,7 +2,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
@@ -25,7 +25,7 @@ RESOURCES = "0003_resources"
 ASSETS = "0004_assets"
 DELIVERY = "0005_delivery_stats"
 PREVIEW = "0006_asset_preview"
-HEAD = "0012_source_rules"
+HEAD = "0016_diagnosis_progress"
 HISTORY_HEAD = "0010_history_backfill"
 LEGACY = (Path(__file__).resolve().parents[2] / "deploy/postgres/002-model-ledger.sql").read_text(
     encoding="utf-8"
@@ -89,6 +89,70 @@ def install_revision(revision=BASELINE):
         command.upgrade(config, revision)
 
 
+def test_progress_migration_keeps_published_reports_and_live_task_state(database):
+    install_revision("0015_report_redrafting")
+    actor, requirement, version, intake, task, report = (uuid4() for _ in range(6))
+    old_report, latest_report = UUID(int=2), UUID(int=1)
+    with database() as connection:
+        connection.execute(
+            "INSERT INTO account (id, username, password_hash) VALUES (%s, 'legacy', 'fixture')",
+            (actor,),
+        )
+        connection.execute(
+            "INSERT INTO requirement (id, owner_id) VALUES (%s, %s)", (requirement, actor)
+        )
+        connection.execute(
+            """
+            INSERT INTO requirement_version
+                (id, requirement_id, version_no, project_codes, fields, confirmed_by)
+            VALUES (%s, %s, 1, '{rd1}', '{}', %s)
+        """,
+            (version, requirement, actor),
+        )
+        connection.execute(
+            """
+            INSERT INTO diagnosis_intake
+                (id, owner_id, origin_key, messages, revision, card, provenance, conflicts,
+                 attachment_ids)
+            VALUES (%s, %s, '', '[]', 1, '{}', '{}', '{}', '{}')
+        """,
+            (intake, actor),
+        )
+        connection.execute(
+            """
+            INSERT INTO diagnosis_task
+                (id, intake_id, requirement_version_id, submitted_revision, state, clarifications)
+            VALUES (%s, %s, %s, 1, 'awaiting_clarification', %s)
+        """,
+            (task, intake, version, Jsonb([{"id": str(uuid4()), "text": "请补充", "reply": None}])),
+        )
+        connection.execute(
+            "INSERT INTO report (id, requirement_id) VALUES (%s, %s)", (report, requirement)
+        )
+        connection.execute(
+            """
+            INSERT INTO report_version
+                (id, report_id, version_no, requirement_version_id, sections, diagnosis_status)
+            VALUES (%s, %s, 1, %s, '{}', 'incomplete'), (%s, %s, 2, %s, '{}', 'complete')
+        """,
+            (old_report, report, version, latest_report, report, version),
+        )
+    upgrade()
+    with database() as connection:
+        row = connection.execute(
+            "SELECT state, clarifications, event_sequence, progress "
+            "FROM diagnosis_task WHERE id = %s",
+            (task,),
+        ).fetchone()
+        assert row[0] == "awaiting_clarification" and row[1][0]["text"] == "请补充"
+        assert row[2] == 3 and row[3]["reason"] == "waiting_for_input"
+        assert row[3]["report"]["report_version_id"] == str(latest_report)
+        rows = connection.execute(
+            "SELECT sequence, payload->>'kind' FROM diagnosis_event ORDER BY sequence"
+        ).fetchall()
+        assert rows == [(1, "submitted"), (2, "report"), (3, "report")]
+
+
 def test_empty_database_upgrades_only_on_command(database):
     result = maintenance("status")
     assert result.returncode == 1
@@ -127,6 +191,9 @@ def test_empty_database_upgrades_only_on_command(database):
             ("delivery_asset_version",),
             ("delivery_stat_batch",),
             ("delivery_stat_scope",),
+            ("diagnosis_event",),
+            ("diagnosis_intake",),
+            ("diagnosis_task",),
             ("document",),
             ("document_version",),
             ("field_grant",),
@@ -145,6 +212,10 @@ def test_empty_database_upgrades_only_on_command(database):
             ("project",),
             ("project_field",),
             ("project_grant",),
+            ("qa_attempt",),
+            ("qa_question",),
+            ("qa_session",),
+            ("qa_session_attachment",),
             ("quality_field_catalog",),
             ("quality_rule_draft",),
             ("quality_rule_release",),

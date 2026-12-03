@@ -163,6 +163,7 @@ def execute(session, actor_id, data):
         projects=projects,
         system_code=data.system_code,
         context_system_code=data.context_system_code,
+        context_project_code=data.context_project_code,
     )
     result = {
         "state": "candidates",

@@ -9,6 +9,8 @@ from starlette.concurrency import run_in_threadpool
 
 from app.modules.assets.api import router as assets_router
 from app.modules.assets.quality_admin_api import router as quality_admin_router
+from app.modules.diagnosis.api import report_router, task_router
+from app.modules.diagnosis.api import router as diagnosis_router
 from app.modules.identity.api import PREFIX
 from app.modules.identity.api import router as identity_router
 from app.modules.identity.errors import IdentityError
@@ -16,6 +18,7 @@ from app.modules.knowledge.api import router as knowledge_router
 from app.modules.knowledge.source_api import router as source_rules_router
 from app.modules.operations.health import router
 from app.modules.operations.schema import schema_status
+from app.modules.qa.api import router as qa_router
 from app.modules.resources.api import router as resources_router
 from app.modules.resources.storage import BlobTooLarge, BlobUnavailable
 
@@ -96,3 +99,7 @@ app.include_router(assets_router)
 app.include_router(quality_admin_router)
 app.include_router(source_rules_router)
 app.include_router(knowledge_router)
+app.include_router(qa_router)
+app.include_router(diagnosis_router)
+app.include_router(task_router)
+app.include_router(report_router)

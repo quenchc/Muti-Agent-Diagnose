@@ -58,6 +58,7 @@ class CandidateQuery(Payload):
     context_project_codes: list[ProjectCode] = Field(default_factory=list, max_length=50)
     system_code: SystemCode | None = None
     context_system_code: SystemCode | None = None
+    context_project_code: ProjectCode | None = None
     channel: Literal["keyword", "vector", "both"] = "both"
 
 
