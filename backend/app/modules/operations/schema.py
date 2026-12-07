@@ -99,6 +99,10 @@ INTAKE_REVISION = "0014_diagnosis_intake"
 INTAKE_TABLES = {"diagnosis_intake", "diagnosis_task", "qa_session_attachment"}
 PROGRESS_REVISION = "0016_diagnosis_progress"
 PROGRESS_TABLES = {"diagnosis_event"}
+EXECUTION_REVISION = "0017_diagnosis_execution"
+EXECUTION_TABLES = {"diagnosis_call", "diagnosis_checkpoint", "diagnosis_checkpoint_write"}
+BUDGET_REVISION = "0018_model_budget"
+BUDGET_TABLES = {"model_budget_month", "diagnosis_budget_limit"}
 
 
 @dataclass(frozen=True)
@@ -176,6 +180,10 @@ def database_version(connection: Connection, scripts: ScriptDirectory) -> Schema
             required_tables = required_tables | INTAKE_TABLES
         if PROGRESS_REVISION in supported:
             required_tables = required_tables | PROGRESS_TABLES
+        if EXECUTION_REVISION in supported:
+            required_tables = required_tables | EXECUTION_TABLES
+        if BUDGET_REVISION in supported:
+            required_tables = required_tables | BUDGET_TABLES
         if not required_tables.issubset(inspector.get_table_names(schema)):
             return SchemaStatus("missing_tables", current, target)
         has_vector = connection.exec_driver_sql(

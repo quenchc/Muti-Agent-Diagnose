@@ -29,6 +29,7 @@ class Verification(Payload):
     text: str | None = None
     targets: dict[str, RegionId | None] = Field(default_factory=dict, max_length=10_000)
     dependencies: Annotated[list[RegionId], Field(max_length=10_000)] = Field(default_factory=list)
+    source_origin: SystemCode | None = None
 
 
 class Publication(Payload):

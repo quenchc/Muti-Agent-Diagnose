@@ -1,16 +1,19 @@
 import { Alert, Button, ConfigProvider, Input, Modal, Select, Space, Switch, Tag } from 'antd';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { errorMessage, request, send } from './api';
+import { ApiError, errorMessage, request, send } from './api';
 import {
-  diagnosisRoot, loadIntakes, loadOptions, startIntake,
+  changeDiagnosisState, diagnosisRoot, loadIntakes, loadOptions, startIntake,
 } from './diagnosis-api';
 import type { Audience, Card, Conflict, Intake, Item, Options, Period, Resolution, Task } from './diagnosis-api';
+import { canChangeDiagnosisState, diagnosisStateDetail, taskReasons, taskStates } from './diagnosis-lifecycle';
+import type { LifecycleAction } from './diagnosis-lifecycle';
 import { MaterialPicker } from './DiagnosisMaterials';
-import { DiagnosisConversation, DiagnosisProgressPanel, DiagnosisWorkspace, taskStates } from './DiagnosisProgressPanel';
+import { DiagnosisConversation, DiagnosisProgressPanel, DiagnosisWorkspace } from './DiagnosisProgressPanel';
 import { useDiagnosisProgress } from './diagnosis-progress';
 import { ReportVersionPanel } from './ReportRedrafting';
 import { useResource } from './resources';
+import { fitDimensions } from './solution-fit';
 import { LoadFailure, Loading, PageHeading } from './ui';
 
 const choices = (entries: Record<string, string>) => Object.entries(entries).map(([value, label]) => ({ value, label }));
@@ -25,6 +28,7 @@ const labels: Partial<Record<keyof Card, string>> = {
   audiences: '查看人群行', items: '需求项及优先级', quality: '质量数据用途与权威记录系统',
   customer_codes: '客户范围', period: '统计期间', batch_id: '数据批次', multiple_customers: '涉及多个客户',
   needs_quality_check: '需要质量检查', needs_delivery_rate: '需要计算准时交付率',
+  fit_exclusions: '方案比较排除项',
 };
 
 export function DiagnosisIntake({ accountId, selected, onSelect, onQuestion }: {
@@ -174,6 +178,9 @@ function IntakeEditor({ id, accountId, options, onQuestion, onSubmitted, onFollo
       {field('scope_text', <Input aria-label="范围原话" value={card.scope_text} onChange={(event) => change('scope_text', event.target.value)} maxLength={2000} />)}
       {field('data_categories', <Select aria-label="数据类别" mode="multiple" value={card.data_categories} options={categories} onChange={(value) => change('data_categories', value)} />)}
       {field('expected_outputs', <Select aria-label="预期诊断输出" mode="multiple" value={card.expected_outputs} options={outputs} onChange={(value) => change('expected_outputs', value)} />)}
+      {field('fit_exclusions', <Select aria-label="方案比较排除项" mode="multiple" value={card.fit_exclusions}
+        placeholder="选出明确不涉及的维度" options={fitDimensions.map((name) => ({ value: name, label: name }))}
+        onChange={(value) => change('fit_exclusions', value)} />)}
     </div>
     {field('audiences', <AudienceRows rows={card.audiences} projects={projectOptions} customers={customerOptions} update={(rows) => change('audiences', rows)} />)}
     {field('items', <ItemRows rows={card.items} update={(rows) => change('items', rows)} />)}
@@ -271,6 +278,11 @@ function ItemRows({ rows, update }: { rows: Item[]; update: (value: Item[]) => v
       <Select aria-label={`所需资产或字段 ${index + 1}`} placeholder="所需资产或字段" mode="tags" value={row.assets} onChange={(assets) => patch(row.id, { assets })} />
       <Select aria-label={`需求项优先级 ${index + 1}`} placeholder={`建议 · ${row.suggested_priority === 'required' ? '必须满足' : '可协商'}`}
         value={row.priority ?? undefined} options={priorities} onChange={(priority) => patch(row.id, { priority })} />
+      <Input aria-label={`需求项主维度 ${index + 1}`} placeholder="指定主维度（选填）" value={row.fit_dimension ?? ''}
+        maxLength={160} onChange={(event) => patch(row.id, { fit_dimension: event.target.value })} />
+      <Select aria-label={`需求项证据数量 ${index + 1}`} value={row.min_sources ?? 1}
+        options={[{ value: 1, label: '需一份核实来源' }, { value: 2, label: '需两份独立核实来源' }]}
+        onChange={(min_sources: 1 | 2) => patch(row.id, { min_sources })} />
       <Button aria-label={`移除需求项 ${index + 1}`} onClick={() => update(rows.filter(({ id }) => id !== row.id))}>移除</Button>
     </fieldset>)}
     <Button disabled={rows.length >= 50} onClick={() => update([...rows, {
@@ -290,41 +302,69 @@ function PeriodEditor({ period, update }: { period: Period | null; update: (valu
   </div>;
 }
 
+type TaskOperation = LifecycleAction | 'reply' | 'followUp';
+
 function TaskPanel({ task, intake, accountId, onQuestion, onFollowUp }: {
   task: Task; intake: Intake; accountId: string; onQuestion: (id?: string) => void; onFollowUp: (id: string) => void;
 }) {
   const path = `/diagnoses/${task.id}`;
   const stream = useDiagnosisProgress(accountId, task.id);
   const [reply, setReply] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [operation, setOperation] = useState<TaskOperation>();
+  const activeOperation = useRef(false);
   const [error, setError] = useState('');
+  const [versionChanged, setVersionChanged] = useState(false);
   const [wide, setWide] = useState(false);
-  const current = stream.snapshot ?? task;
+  const current = stream.taskUpdate ?? stream.snapshot ?? task;
+  const progressReason = current.reason ?? (stream.taskUpdate ? undefined : stream.snapshot?.progress.reason);
+  const reason = versionChanged ? 'version_changed' : progressReason;
+  const reasonLabel = taskReasons[reason ?? ''];
+  const detail = diagnosisStateDetail(current.state, reason);
   const report = stream.snapshot?.progress.report?.report;
-  async function respond() {
-    if (!current.clarification || !reply.trim()) return;
-    setBusy(true);
+  const busy = operation !== undefined;
+
+  async function runOperation(action: TaskOperation, execute: () => Promise<void>) {
+    if (activeOperation.current) return;
+    activeOperation.current = true;
+    setOperation(action);
     setError('');
     try {
-      await send(`${path}/reply`, { id: current.clarification.id, text: reply.trim() }, { accountId });
-      setReply('');
+      await execute();
     } catch (failure) {
       setError(errorMessage(failure));
+      if (failure instanceof ApiError && failure.status === 409) {
+        if (action === 'resume' && failure.code === 'requirement_version_changed') setVersionChanged(true);
+        stream.reconnect();
+      }
     } finally {
-      setBusy(false);
+      activeOperation.current = false;
+      setOperation(undefined);
     }
   }
-  async function followUp() {
-    setBusy(true);
-    setError('');
-    try {
+
+  function respond() {
+    const clarification = current.clarification;
+    const text = reply.trim();
+    if (!clarification || !text) return;
+    return runOperation('reply', async () => {
+      const updated = await send<Task>(`${path}/reply`, { id: clarification.id, text }, { accountId });
+      setReply('');
+      stream.applyTaskUpdate(updated);
+    });
+  }
+
+  function followUp() {
+    return runOperation('followUp', async () => {
       const draft = await send<Intake>(`${diagnosisRoot}/intakes/${intake.id}/follow-up`, {}, { accountId });
       onFollowUp(draft.id);
-    } catch (failure) {
-      setError(errorMessage(failure));
-    } finally {
-      setBusy(false);
-    }
+    });
+  }
+
+  function updateState(action: LifecycleAction) {
+    return runOperation(action, async () => {
+      const updated = await changeDiagnosisState(accountId, current.id, action);
+      stream.applyTaskUpdate(updated);
+    });
   }
   if (stream.connection === 'denied') {
     return <LoadFailure error="当前账号已无法读取任务进度" onRetry={stream.reconnect} />;
@@ -334,21 +374,31 @@ function TaskPanel({ task, intake, accountId, onQuestion, onFollowUp }: {
       <div className="diagnosis-reply" aria-label="诊断澄清">
         <Input.TextArea aria-label="回复本诊断的澄清问题" value={reply} maxLength={2000}
           autoSize={{ minRows: 2, maxRows: 5 }} onChange={(event) => setReply(event.target.value)} />
-        <Button type="primary" loading={busy} disabled={!reply.trim()} onClick={() => void respond()}>回复本诊断的澄清问题</Button>
+        <Button type="primary" loading={operation === 'reply'} disabled={busy || !reply.trim()}
+          onClick={() => void respond()}>回复本诊断的澄清问题</Button>
       </div>}
   </DiagnosisConversation>;
   return <DiagnosisWorkspace conversation={conversation} wide={!!report && wide}>
     <section className="surface batch-card" aria-label="诊断任务进度">
-    <div className="intake-actions"><h2>诊断任务</h2><Tag color="blue">{taskStates[current.state] ?? current.state}</Tag></div>
-    <p>任务编号 <code>{current.id}</code></p>
-    <p>已确认需求版本 V{current.version_no}{current.data_batch_id ? ` · 数据批次 ${current.data_batch_id}` : ''}</p>
-    <p>{intake.card.goal} · {intake.card.project_codes.join('、')}</p>
-    <Space wrap><Button onClick={() => onQuestion(intake.qa_session_id ?? undefined)}>去通用问答</Button>
-      <Button loading={busy} onClick={() => void followUp()}>基于已确认需求起草新版</Button>
-      <Button onClick={stream.reconnect}>刷新任务进度</Button>
-      {report && <Button aria-expanded={!wide} aria-controls="diagnosis-dialogue"
-        onClick={() => setWide(!wide)}>{wide ? '恢复并排阅读' : '收起对话 · 全宽阅读'}</Button>}</Space>
-    {error && <Alert title={error} type="error" showIcon />}
+      <div className="intake-actions"><h2>诊断任务</h2><Tag color="blue">{taskStates[current.state] ?? current.state}</Tag></div>
+      <p>任务编号 <code>{current.id}</code></p>
+      <p>已确认需求版本 V{current.version_no}{current.data_batch_id ? ` · 数据批次 ${current.data_batch_id}` : ''}</p>
+      <p>{intake.card.goal} · {intake.card.project_codes.join('、')}</p>
+      {(reasonLabel || detail) && <p className="muted" role="status">{[reasonLabel, detail].filter(Boolean).join(' · ')}</p>}
+      <Space wrap>
+        {canChangeDiagnosisState(current.state, 'resume', reason) &&
+          <Button type="primary" loading={operation === 'resume'} disabled={busy}
+            onClick={() => void updateState('resume')}>{current.state === 'manual_confirmation' ? '确认并继续' : '继续诊断'}</Button>}
+        {canChangeDiagnosisState(current.state, 'cancel', reason) &&
+          <Button danger loading={operation === 'cancel'} disabled={busy}
+            onClick={() => void updateState('cancel')}>取消诊断</Button>}
+        <Button onClick={() => onQuestion(intake.qa_session_id ?? undefined)}>去通用问答</Button>
+        <Button loading={operation === 'followUp'} disabled={busy} onClick={() => void followUp()}>基于已确认需求起草新版</Button>
+        <Button onClick={stream.reconnect}>刷新任务进度</Button>
+        {report && <Button aria-expanded={!wide} aria-controls="diagnosis-dialogue"
+          onClick={() => setWide(!wide)}>{wide ? '恢复并排阅读' : '收起对话 · 全宽阅读'}</Button>}
+      </Space>
+      {error && <Alert title={error} type="error" showIcon />}
     </section>
     {report && <ReportVersionPanel key={`${report.report_id}/${report.version_no}`}
       path={`/reports/${report.report_id}/versions/${report.version_no}`} accountId={accountId} onDraft={onFollowUp} />}

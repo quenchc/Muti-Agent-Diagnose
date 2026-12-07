@@ -1,9 +1,10 @@
 import hashlib
 import re
+from decimal import Decimal
 from uuid import UUID, uuid4
 
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.modules.assets import batch_store
 from app.modules.diagnosis import attachments, extraction, progress, versioning
@@ -420,6 +421,15 @@ def submit(session, actor_id, intake_id, revision):
     if conflicts:
         raise invalid_input("请先解决待澄清的需求冲突")
     _check_projects(card, extraction.available_projects(session, actor_id))
+    if card.fit_exclusions:
+        from app.modules.diagnosis.solution_fit import requirements
+
+        fit_rows = requirements(card)
+        included = {row.dimension for row in fit_rows} | {
+            condition.dimension for row in fit_rows for condition in row.conditions
+        }
+        if excluded := [dimension for dimension in card.fit_exclusions if dimension in included]:
+            raise invalid_input("以下比较维度已有已确认需求，请核对排除项：" + "、".join(excluded))
     batch_id = _chosen(_batches(session, actor_id, card, keep_selected=base is not None))
     if base and card.batch_id and not batch_id:
         raise IdentityError("data_batch_reselect", "原卡面批次不可用，请重新选择", 409)
@@ -526,6 +536,7 @@ def task_view(session, actor_id, task):
     return {
         "id": task.id,
         "state": task.state,
+        "reason": task.progress.get("reason"),
         "requirement_version_id": version.id,
         "requirement_id": version.requirement_id,
         "version_no": version.version_no,
@@ -555,6 +566,49 @@ def request_clarification(session, task_id, text):
     return id_
 
 
+def _queue_again(task):
+    task.queued_at = func.clock_timestamp()
+    task.execution_generation += 1
+
+
+def cancel(session, actor_id, task_id):
+    task = task_by_id(session, task_id, write=True)
+    task_view(session, actor_id, task)
+    progress.record(session, task.id, progress.Status(state="cancelled"))
+    return task
+
+
+def resume(session, actor_id, task_id):
+    task = task_by_id(session, task_id, write=True)
+    view = task_view(session, actor_id, task)
+    latest = versioning.latest_version(session, actor_id, view["requirement_id"], write=True)
+    if latest.id != task.requirement_version_id:
+        raise IdentityError("requirement_version_changed", "需求已有新版，请提交新版诊断", 409)
+    if task.state in {"queued", "running"}:
+        return task
+    if task.state not in {"paused", "incomplete", "cancelled", "manual_confirmation"}:
+        raise IdentityError("task_state_changed", "当前状态不能恢复诊断", 409)
+    if task.progress.get("reason") in {"rule_changed", "version_changed"}:
+        raise IdentityError("task_state_changed", "依据已变化，请提交新诊断", 409)
+    if task.state == "paused" and task.progress.get("reason") in {
+        "monthly_budget",
+        "task_budget",
+        "call_limit",
+        "price_unavailable",
+    }:
+        from app.modules.models import budget
+
+        required = Decimal(task.progress.get("_budget_required", "0"))
+        if blocked := budget.resume_block(
+            session, task.id, required, task.progress.get("_budget_ceilings")
+        ):
+            progress.record(session, task.id, progress.Status(state="paused", reason=blocked))
+            return task
+    _queue_again(task)
+    progress.append(session, task, progress.Status(state="queued"))
+    return task
+
+
 def reply(session, actor_id, task_id, data):
     task = task_by_id(session, task_id, write=True)
     current = task_view(session, actor_id, task)["clarification"]
@@ -565,6 +619,7 @@ def reply(session, actor_id, task_id, data):
     if task.state != "awaiting_clarification" or current["reply"] is not None:
         raise IdentityError("task_state_changed", "当前澄清已回复或不可回复", 409)
     task.clarifications = [*task.clarifications[:-1], current | {"reply": data.text}]
+    _queue_again(task)
     progress.append(
         session, task, progress.Clarification(clarification_id=data.id, status="replied")
     )

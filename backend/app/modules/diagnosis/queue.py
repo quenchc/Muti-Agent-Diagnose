@@ -1,0 +1,269 @@
+import logging
+import os
+from uuid import uuid4
+
+from sqlalchemy import Text, cast, column, func, select, table
+from sqlalchemy.exc import OperationalError
+
+from app.database import session_scope
+from app.modules.diagnosis import progress, service
+from app.modules.diagnosis.execution import execution_for
+from app.modules.diagnosis.execution_types import QualityRef
+from app.modules.diagnosis.models import DiagnosisTask
+from app.modules.diagnosis.reliability import DurableExecution, authority, capture_inputs
+from app.modules.identity.errors import IdentityError
+from app.modules.models.ledger import PostgresLedger
+from app.modules.resources.models import ReportVersion
+from app.modules.resources.service import publish_report
+
+PARALLEL_DIAGNOSES = 3
+RUNNABLE = ("queued", "running")
+LOG = logging.getLogger(__name__)
+LEDGER_PAUSES = {
+    "monthly_budget_exceeded": "monthly_budget",
+    "task_budget_exceeded": "task_budget",
+    "diagnosis_call_limit": "call_limit",
+}
+
+
+def _claim(lease):
+    # Only committed running diagnoses consume capacity. The separate task lock prevents
+    # two executors from acting on one diagnosis, including while canceled work drains.
+    with session_scope() as session:
+        session.execute(select(func.pg_advisory_xact_lock(731148, 300)))
+        candidates = session.execute(
+            select(DiagnosisTask.id, DiagnosisTask.state)
+            .where(DiagnosisTask.state.in_(RUNNABLE))
+            .order_by(DiagnosisTask.queued_at, DiagnosisTask.id)
+        ).all()
+        for task_id, state in candidates:
+            if (
+                state == "queued"
+                and session.scalar(
+                    select(func.count())
+                    .select_from(DiagnosisTask)
+                    .where(
+                        DiagnosisTask.state == "running",
+                    )
+                )
+                >= PARALLEL_DIAGNOSES
+            ):
+                continue
+            key = func.hashtextextended(f"diagnosis-worker:{task_id}", 0)
+            if not lease.scalar(select(func.pg_try_advisory_xact_lock(key))):
+                continue
+            task = session.get(DiagnosisTask, task_id, with_for_update=True)
+            if task is None or task.state not in RUNNABLE:
+                continue
+            try:
+                actor, version = authority(session, task)
+                inputs = capture_inputs(session, actor, version, task)
+            except IdentityError as exc:
+                _record_access_change(session, task, exc)
+                continue
+            if (
+                task.execution_inputs
+                and task.execution_inputs != inputs
+                and task.state == "running"
+            ):
+                progress.append(
+                    session, task, progress.Status(state="incomplete", reason="incomplete_evidence")
+                )
+                continue
+            task.execution_inputs = inputs
+            task.execution_lease = uuid4()
+            if task.state == "queued":
+                progress.append(session, task, progress.Status(state="running"))
+            return DurableExecution(
+                task.id, task.execution_generation, inputs, task.execution_lease
+            )
+    return None
+
+
+def _record_access_change(session, task, exc):
+    if exc.code == "task_state_changed":
+        return
+    if exc.code == "requirement_version_changed":
+        status = progress.Status(state="rule_paused", reason="version_changed")
+    elif exc.status in {403, 404}:
+        status = progress.Status(state="paused", reason="permissions")
+    else:
+        status = progress.Status(state="incomplete", reason="incomplete_evidence")
+    progress.append(session, task, status)
+
+
+def _gaps(result):
+    return {expert: review.gaps for expert, review in result.initial.experts.items() if review.gaps}
+
+
+def _has_failure(result):
+    return any(step.execution_failed for step in result.history) or any(
+        review.status in {"failed", "forbidden"}
+        or any(observation.result.status in {"failed", "forbidden"} for observation in review.tools)
+        for review in result.initial.experts.values()
+    )
+
+
+def _checks(result):
+    refs = [
+        ref
+        for review in result.initial.experts.values()
+        for tool in review.tools
+        for ref in tool.result.evidence_refs
+    ]
+    refs.extend(ref for step in result.history for ref in step.after.evidence)
+    return list(dict.fromkeys(ref.check_id for ref in refs if isinstance(ref, QualityRef)))
+
+
+def _finish(execution, result):
+    with session_scope() as session:
+        task, actor, version = execution.verify(session, lock=True)
+        execution.check_inputs(session, task, actor, version)
+        reason = result.pause_reason or ""
+        if reason in LEDGER_PAUSES:
+            status = progress.Status(state="paused", reason=LEDGER_PAUSES[reason])
+            task.progress = task.progress | {
+                "_budget_required": result.required_reservation or "0",
+                "_budget_ceilings": result.reservation_ceilings,
+            }
+        elif reason == "attempt_already_registered:unknown":
+            status = progress.Status(state="paused", reason="unknown_receipt")
+        elif reason in {
+            "attempt_already_registered:in_flight",
+            "attempt_already_registered:awaiting_receipt",
+        }:
+            status = progress.Status(state="paused", reason="in_flight")
+        elif (
+            reason.startswith("attempt_already_registered:")
+            or reason
+            in {
+                "missing_active_price",
+                "previous_attempt_not_retryable",
+            }
+            or any(expert.permanent_failure for expert in result.initial.experts.values())
+        ):
+            status = progress.Status(state="incomplete", reason="execution_error")
+        elif result.stop_reason in {"budget", "round_limit"}:
+            status = progress.Status(state="paused", reason="budget")
+        elif _has_failure(result):
+            status = progress.Status(state="incomplete", reason="temporary_failure")
+        elif any(gap.priority != "negotiable" for gap in result.unresolved):
+            status = progress.Status(state="incomplete", reason="incomplete_evidence")
+        else:
+            status = progress.Status(state="completed")
+
+        needs_clarification = (
+            status.reason == "incomplete_evidence"
+            and result.clarification
+            and not any(row["text"] == result.clarification for row in task.clarifications)
+        )
+        summary = (
+            "诊断已完成。"
+            if status.state == "completed"
+            else "诊断尚未完成，已保存当前证据和待核实事项。"
+        )
+        if reason == "missing_active_price":
+            summary += "模型服务缺少当前生效的价格配置。"
+        if reason == "attempt_already_registered:settled":
+            summary += "先前调用已对账，未收到可核实的模型结果。"
+        summary += "".join(
+            f"{gap}。"
+            for expert in result.initial.experts.values()
+            if expert.permanent_failure
+            for gap in expert.gaps
+        )
+        sections = result.report_sections() | {"summary": summary, "expert_gaps": _gaps(result)}
+        previous = (
+            session.get(ReportVersion, task.execution_report_version_id)
+            if task.execution_report_version_id
+            else None
+        )
+        report = publish_report(
+            session,
+            actor,
+            version.id,
+            sections,
+            [],
+            report_id=previous.report_id if previous else None,
+            diagnosis_status="complete" if status.state == "completed" else "incomplete",
+            data_check_ids=_checks(result),
+            data_batch_fields={} if version.data_batch_id else None,
+        )
+        task.execution_report_version_id = report.id
+        if needs_clarification:
+            service.request_clarification(session, task.id, result.clarification)
+        else:
+            progress.append(session, task, status)
+
+
+def _perform(execution):
+    try:
+        run = execution_for(
+            execution.task_id, use_model=bool(os.environ.get("DEEPSEEK_API_KEY")), durable=execution
+        )
+        _finish(execution, run.run())
+    except IdentityError as exc:
+        with session_scope() as session:
+            task = session.get(DiagnosisTask, execution.task_id, with_for_update=True)
+            if (
+                task
+                and task.state == "running"
+                and task.execution_generation == execution.generation
+                and task.execution_lease == execution.lease
+            ):
+                _record_access_change(session, task, exc)
+    except OperationalError:
+        # The durable graph and the database queue can be picked up after a connection failure.
+        raise
+    except Exception as exc:
+        LOG.error("Diagnosis execution ended unexpectedly (%s)", type(exc).__name__)
+        with session_scope() as session:
+            task = session.get(DiagnosisTask, execution.task_id, with_for_update=True)
+            if (
+                task
+                and task.state == "running"
+                and task.execution_generation == execution.generation
+                and task.execution_lease == execution.lease
+            ):
+                progress.append(
+                    session, task, progress.Status(state="incomplete", reason="temporary_failure")
+                )
+
+
+def run_next() -> bool:
+    """Consume one committed diagnosis under a database-wide execution slot."""
+    with session_scope() as lease:
+        if (claim := _claim(lease)) is None:
+            return False
+        _perform(claim)
+        return True
+
+
+def expire_attempts() -> None:
+    PostgresLedger().expire_pending()
+    ledger = table(
+        "model_call_ledger",
+        column("task_or_batch_id", Text),
+        column("scope", Text),
+        column("status", Text),
+    )
+    with session_scope() as session:
+        affected = session.scalars(
+            select(DiagnosisTask)
+            .where(
+                DiagnosisTask.state == "paused",
+                DiagnosisTask.progress["reason"].astext == "in_flight",
+                select(ledger.c.task_or_batch_id)
+                .where(
+                    ledger.c.scope == "diagnosis",
+                    ledger.c.status == "unknown",
+                    ledger.c.task_or_batch_id == cast(DiagnosisTask.id, Text),
+                )
+                .exists(),
+            )
+            .with_for_update(skip_locked=True)
+        )
+        for task in affected:
+            progress.append(
+                session, task, progress.Status(state="paused", reason="unknown_receipt")
+            )

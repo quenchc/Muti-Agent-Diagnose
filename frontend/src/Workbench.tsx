@@ -3,6 +3,7 @@ import { lazy, Suspense, useState } from 'react';
 import { Brand, ServiceStatus } from './Auth';
 import type { Account } from './api';
 import { api } from './api';
+import { budgetApi } from './budget-api';
 import { useResource } from './resources';
 import { accessNames, LoadFailure, Loading, PageHeading } from './ui';
 
@@ -17,9 +18,11 @@ const SourceRulesPage = lazy(() => import('./SourceRules').then((module) => ({ d
 const QuestionAnswering = lazy(() => import('./QuestionAnswering').then((module) => ({ default: module.QuestionAnswering })));
 const DiagnosisIntake = lazy(() => import('./DiagnosisIntake').then((module) => ({ default: module.DiagnosisIntake })));
 const ReportRedrafting = lazy(() => import('./ReportRedrafting').then((module) => ({ default: module.ReportRedrafting })));
+const BudgetManagement = lazy(() => import('./BudgetManagement').then((module) => ({ default: module.BudgetManagement })));
 
-const views = { projects: '我的项目', qa: '通用问答', diagnosis: '正式诊断', reports: '诊断报告', assets: '资产预览', requirements: '需求卡', accounts: '账号管理', catalog: '项目管理', grants: '授权管理', quality: '质量规则', knowledge: '知识资料', sourceRules: '来源规则' } as const;
+const views = { projects: '我的项目', qa: '通用问答', diagnosis: '正式诊断', reports: '诊断报告', assets: '资产预览', requirements: '需求卡', accounts: '账号管理', catalog: '项目管理', grants: '授权管理', quality: '质量规则', knowledge: '知识资料', sourceRules: '来源规则', budget: '预算管理' } as const;
 type View = keyof typeof views;
+const noBudgetAccess = async () => null;
 
 export function Workbench({ account, onLogout, loggingOut }: {
   account: Account;
@@ -31,6 +34,8 @@ export function Workbench({ account, onLogout, loggingOut }: {
   const [selectedIntake, setSelectedIntake] = useState<string>();
   const [qaSession, setQaSession] = useState<string>();
   const isAdmin = account.roles.includes('admin');
+  const { data: budgetAccess } = useResource(isAdmin ? budgetApi.access : noBudgetAccess, isAdmin ? 30_000 : undefined, true);
+  const canAccessBudget = isAdmin && Boolean(budgetAccess?.manage_budget || budgetAccess?.raise_task_limit);
 
   function openGrants(id: string) {
     setSelectedAccount(id);
@@ -55,7 +60,7 @@ export function Workbench({ account, onLogout, loggingOut }: {
     <aside className="workbench-sidebar">
       <nav className="workbench-nav" aria-label="工作台导航">
         {navItem('projects')}{navItem('qa')}{navItem('diagnosis')}{navItem('reports')}{navItem('assets')}{navItem('requirements')}
-        {isAdmin && <div className="admin-nav">{navItem('accounts')}{navItem('catalog')}{navItem('grants')}{navItem('quality')}{navItem('knowledge')}{navItem('sourceRules')}</div>}
+        {isAdmin && <div className="admin-nav">{navItem('accounts')}{navItem('catalog')}{navItem('grants')}{navItem('quality')}{navItem('knowledge')}{navItem('sourceRules')}{canAccessBudget && navItem('budget')}</div>}
       </nav>
       <ServiceStatus />
     </aside>
@@ -71,7 +76,8 @@ export function Workbench({ account, onLogout, loggingOut }: {
         }} /> : view === 'reports' ? <ReportRedrafting accountId={account.id} onDraft={(id) => {
           setSelectedIntake(id);
           setView('diagnosis');
-        }} /> : view === 'assets' ? <AssetPreviewPage showRowReferences={isAdmin} /> : view === 'requirements' ? <BatchCards accountId={account.id} /> : view === 'projects' || !isAdmin ? <ProjectDashboard /> : view === 'accounts' ?
+        }} /> : view === 'assets' ? <AssetPreviewPage showRowReferences={isAdmin} /> : view === 'requirements' ? <BatchCards accountId={account.id} /> : view === 'projects' || !isAdmin ? <ProjectDashboard /> : view === 'budget' ?
+          canAccessBudget && budgetAccess ? <BudgetManagement accountId={account.id} access={budgetAccess} /> : <ProjectDashboard /> : view === 'accounts' ?
           <AccountsPage account={account} onOpenGrants={openGrants} /> : view === 'catalog' ? <ProjectsPage accountId={account.id} /> : view === 'quality' ? <QualityRulesPage accountId={account.id} /> : view === 'knowledge' ? <KnowledgePage accountId={account.id} /> : view === 'sourceRules' ? <SourceRulesPage accountId={account.id} /> :
           <GrantsPage account={account} selectedAccount={selectedAccount} onSelectAccount={setSelectedAccount} />}
       </Suspense>

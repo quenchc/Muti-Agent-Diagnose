@@ -10,7 +10,7 @@ from typing import Literal, Protocol
 import httpx2
 from pydantic import BaseModel, ValidationError
 
-from app.modules.models.ledger import MODEL_ID, CallScope, Usage
+from app.modules.models.ledger import MODEL_ID, CallScope, DispatchBlocked, PostgresLedger, Usage
 
 API_URL = "https://api.deepseek.com"
 BACKOFF = (2, 8)
@@ -294,7 +294,13 @@ class DeepSeekGateway:
         tool_choice: str | None = None,
         schema: type[BaseModel] | None = None,
         on_delta: Callable[[int, str], None] | None = None,
+        durable: bool = False,
+        on_retry: Callable[[int, str], None] | None = None,
     ) -> ModelResponse:
+        """Use a stable scope in durable mode to resume a structured call across workers."""
+        ledger = self._ledger
+        if durable and (not isinstance(ledger, PostgresLedger) or schema is None or tools):
+            raise GatewayError("model_configuration")
         tools_by_name = {tool.name: tool for tool in tools}
         if len(tools_by_name) != len(tools) or any(
             not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", name) for name in tools_by_name
@@ -327,30 +333,96 @@ class DeepSeekGateway:
         if input_ceiling + max_output_tokens > 1_048_576:
             raise GatewayError("model_configuration")
 
-        for attempt in range(1, len(BACKOFF) + 2):
-            if attempt > 1:
-                await asyncio.sleep(BACKOFF[attempt - 2] + random.uniform(0, 1))
+        first_attempt = 1
+        max_attempts = len(BACKOFF) + 1
+        retry_delay = None
+        retry_reason = None
+        if durable:
+            previous = await asyncio.to_thread(ledger.latest_attempt, scope)
+            if previous is not None:
+                if previous.outcome == "success" and previous.structured_result is not None:
+                    text = json.dumps(previous.structured_result, ensure_ascii=False)
+                    try:
+                        structured = schema.model_validate_json(text, strict=True, extra="forbid")
+                    except ValidationError:
+                        raise GatewayError("structured_output") from None
+                    return ModelResponse(previous.response_id, text, (), structured, previous.usage)
+                if previous.status == "unknown" or previous.outcome in {None, "success"}:
+                    raise DispatchBlocked(f"attempt_already_registered:{previous.status}")
+                if not previous.retryable or previous.attempt >= max_attempts:
+                    raise GatewayError(previous.outcome)
+                first_attempt = previous.attempt + 1
+                retry_delay = previous.retry_delay
+                retry_reason = previous.outcome
+
+        options = {"durable": True} if durable else {}
+        for attempt in range(first_attempt, max_attempts + 1):
+            if retry_reason is not None:
+                if on_retry is not None:
+                    on_retry(attempt, retry_reason)
+                if retry_delay is None:
+                    retry_delay = BACKOFF[attempt - 2] + random.uniform(0, 1)
+                await asyncio.sleep(retry_delay)
             await asyncio.to_thread(
-                self._ledger.dispatch,
+                ledger.dispatch,
                 scope,
                 attempt,
                 input_ceiling,
                 max_output_tokens,
+                **options,
             )
             receipt = Receipt()
             try:
                 response = await self._request(payload, receipt, attempt, on_delta)
                 result = _parse_response(response, receipt, tools_by_name, schema)
             except GatewayError as error:
-                await self._record(scope, attempt, receipt, error)
-                if not error.retryable or attempt == len(BACKOFF) + 1:
+                will_retry = error.retryable and attempt < max_attempts
+                retry_delay = BACKOFF[attempt - 1] + random.uniform(0, 1) if will_retry else None
+                await self._record(
+                    scope,
+                    attempt,
+                    receipt,
+                    error,
+                    durable=durable,
+                    retry_after=retry_delay,
+                )
+                if not will_retry:
                     raise
+                retry_reason = error.kind
             else:
-                await self._record(scope, attempt, receipt, None)
+                await self._record(
+                    scope,
+                    attempt,
+                    receipt,
+                    None,
+                    durable=durable,
+                    structured=result.structured,
+                )
                 return result
         raise AssertionError("retry loop must return or raise")
 
-    async def _record(self, scope: CallScope, attempt: int, receipt: Receipt, error):
+    async def _record(
+        self,
+        scope: CallScope,
+        attempt: int,
+        receipt: Receipt,
+        error: GatewayError | None,
+        *,
+        durable: bool,
+        retry_after: float | None = None,
+        structured: BaseModel | None = None,
+    ):
+        options = {}
+        if durable:
+            options = {
+                "durable": True,
+                "retry_after": retry_after,
+                "structured_result": (
+                    structured.model_dump(mode="json", by_alias=True, round_trip=True)
+                    if structured is not None
+                    else None
+                ),
+            }
         await asyncio.to_thread(
             self._ledger.record,
             scope,
@@ -359,6 +431,7 @@ class DeepSeekGateway:
             response_id=receipt.response_id,
             error_kind=error.kind if error else None,
             retryable=error.retryable if error else False,
+            **options,
         )
 
     async def _request(self, payload: dict, receipt: Receipt, attempt: int, on_delta):

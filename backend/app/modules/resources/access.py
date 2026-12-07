@@ -181,6 +181,21 @@ def require_read(session: Session, account_id: UUID, scope: VersionScope) -> Ver
         requirement = session.get(RequirementVersion, version.requirement_version_id)
         if requirement is None:
             raise not_found()
+        if "solution_fit" in version.sections:
+            from app.modules.diagnosis.fit_sources import check_report_fit
+
+            check_report_fit(session, account_id, version.sections, requirement.id, scope.projects)
+        if "targeted_lookup" in version.sections:
+            from app.modules.diagnosis.fit_sources import check_report_lookup
+
+            check_report_lookup(
+                session,
+                account_id,
+                version.sections,
+                requirement.id,
+                scope.projects,
+                batch_id=requirement.data_batch_id,
+            )
         if requirement.data_batch_id:
             batch = read_manifest(session, account_id, scope.projects, requirement.data_batch_id)
             require_batch_fields(session, account_id, batch, version.data_batch_fields)

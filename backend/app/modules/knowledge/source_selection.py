@@ -1,3 +1,4 @@
+import re
 from datetime import date
 from unicodedata import normalize
 
@@ -6,12 +7,21 @@ from sqlalchemy import or_, select
 from app.modules.identity.access import project_scope
 from app.modules.identity.audit import record
 from app.modules.identity.errors import IdentityError, invalid_input, not_found
-from app.modules.knowledge.citations import DocumentCitations
+from app.modules.knowledge.citations import MAX_EXCERPT, DocumentCitations
 from app.modules.knowledge.service import get_version, published_scope
 from app.modules.knowledge.source_models import SourceRule, SourceStatement
 
 DEFAULTS = {"capability": ["capability"], "field": ["catalog"], "access": ["policy"]}
 DEFAULT_VERSION = "source-map-v1"
+SENTENCE_BOUNDARY = re.compile(r"[。！？!?；;\n]|\.(?=\s|$)")
+
+
+def statement_context(text: str, start: int, end: int) -> tuple[int, int]:
+    left = max(
+        (boundary.end() for boundary in SENTENCE_BOUNDARY.finditer(text, 0, start)), default=0
+    )
+    right = SENTENCE_BOUNDARY.search(text, end - 1)
+    return left, right.end() if right else len(text)
 
 
 def projects_for(session, actor_id):
@@ -131,13 +141,25 @@ def _rule_ranks(session, topic, project, day, proposal):
     return ranks, [{"id": rule.id, "version_no": rule.version_no} for rule in active]
 
 
-def decide(session, actor_id, fact, as_of: date, *, proposal=None, documents=None):
+def decide(
+    session,
+    actor_id,
+    fact,
+    as_of: date,
+    *,
+    proposal=None,
+    documents=None,
+    exact_system=False,
+    include_context=False,
+    accepts=None,
+):
     documents = {} if documents is None else documents
     stmt = statement_scope(actor_id)
     source = stmt.selected_columns
     system = source.system_code.is_(None)
     if fact.system_code:
-        system = or_(system, source.system_code == fact.system_code.lower())
+        named = source.system_code == fact.system_code.lower()
+        system = named if exact_system else or_(system, named)
     rows = list(
         session.execute(
             stmt.where(
@@ -154,32 +176,43 @@ def decide(session, actor_id, fact, as_of: date, *, proposal=None, documents=Non
         session, fact.topic, fact.project_code, as_of.isoformat(), proposal
     )
 
-    superseded = {
-        item.replaces: item.id
-        for item, _, _, _ in rows
-        if item.replaces is not None and (item.source_kind != "capability" or item.reviewed)
-    }
-    considered = []
+    considered, superseded = [], {}
     for item, project, code, _ in rows:
         if item.version_id not in documents:
             documents[item.version_id] = DocumentCitations(session, actor_id, item.version_id)
-        citation = documents[item.version_id].cite(
-            item.region_id, item.quote_start, item.quote_start + len(item.quote)
-        )
-        considered.append(
-            {
-                "id": item.id,
-                "source_kind": item.source_kind,
-                "value": item.value,
-                "citation": citation,
-                "project_code": project,
-                "system_code": code,
-                "valid_from": item.valid_from,
-                "valid_until": item.valid_until,
-                "reviewed": item.reviewed,
-                "replaced_by": superseded.get(item.id),
-            }
-        )
+        document = documents[item.version_id]
+        start, end = item.quote_start, item.quote_start + len(item.quote)
+        extra = {}
+        if exact_system or include_context:
+            region = document.published.get(item.region_id)
+            if region is None:
+                raise not_found()
+            text = region["text"]
+            left, right = statement_context(text, start, end)
+            extra["quote_context"] = text[left:right]
+            extra["source_origin"] = region["source_origin"]
+            if right - left <= MAX_EXCERPT:
+                start, end = left, right
+        citation = document.cite(item.region_id, start, end)
+        entry = {
+            "id": item.id,
+            "source_kind": item.source_kind,
+            "value": item.value,
+            "citation": citation,
+            "project_code": project,
+            "system_code": code,
+            "valid_from": item.valid_from,
+            "valid_until": item.valid_until,
+            "reviewed": item.reviewed,
+            **extra,
+        }
+        if accepts is not None and not accepts(entry):
+            continue
+        considered.append(entry)
+        if item.replaces is not None and (item.source_kind != "capability" or item.reviewed):
+            superseded[item.replaces] = item.id
+    for entry in considered:
+        entry["replaced_by"] = superseded.get(entry["id"])
     applicable = [item for item in considered if item["replaced_by"] is None]
     ranked = [
         item

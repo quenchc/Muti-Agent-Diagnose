@@ -16,8 +16,23 @@ from app.modules.resources.models import DocumentVersion, ReportVersion, Require
 ExpertName = Literal["solutions", "assets", "compliance"]
 ToolStatus = Literal["ok", "no_result", "forbidden", "failed", "insufficient"]
 Reason = Literal[
-    "waiting_for_input", "budget", "permissions", "temporary_failure", "incomplete_evidence"
+    "waiting_for_input",
+    "budget",
+    "monthly_budget",
+    "task_budget",
+    "call_limit",
+    "price_unavailable",
+    "permissions",
+    "temporary_failure",
+    "execution_error",
+    "incomplete_evidence",
+    "in_flight",
+    "unknown_receipt",
+    "version_changed",
+    "rule_changed",
 ]
+EXECUTION_ROUNDS_KEY = "_execution_rounds_started"
+LOOKUP_TARGETS_KEY = "_lookup_targets"
 
 
 class ClauseRef(Strict):
@@ -41,7 +56,17 @@ class Submitted(Strict):
 
 class Status(Strict):
     kind: Literal["status"] = "status"
-    state: Literal["queued", "running", "paused", "completed", "failed", "cancelled"]
+    state: Literal[
+        "queued",
+        "running",
+        "paused",
+        "completed",
+        "failed",
+        "cancelled",
+        "incomplete",
+        "rule_paused",
+        "manual_confirmation",
+    ]
     reason: Reason | None = None
 
 
@@ -85,10 +110,22 @@ class ReportReady(Strict):
 
 Update = Submitted | Status | Expert | Tool | Lookup | Retry | Clarification | ReportReady
 TRANSITIONS = {
-    "queued": {"running", "paused", "failed", "cancelled"},
-    "running": {"queued", "paused", "completed", "failed", "cancelled"},
+    "queued": {"running", "paused", "failed", "cancelled", "rule_paused"},
+    "running": {
+        "queued",
+        "paused",
+        "completed",
+        "failed",
+        "cancelled",
+        "incomplete",
+        "rule_paused",
+        "manual_confirmation",
+    },
     "paused": {"queued", "failed", "cancelled"},
     "awaiting_clarification": {"cancelled"},
+    "incomplete": {"queued", "cancelled"},
+    "manual_confirmation": {"queued", "cancelled"},
+    "cancelled": {"queued"},
 }
 
 
@@ -221,7 +258,7 @@ def visible_progress(session, actor_id, task):
     projection = {
         key: value
         for key, value in task.progress.items()
-        if key not in {"tool", "tool_sequence", "report"}
+        if key not in {"tool", "tool_sequence", "report"} and not key.startswith("_")
     }
     for key in ("tool", "report"):
         if payload := task.progress.get(key):

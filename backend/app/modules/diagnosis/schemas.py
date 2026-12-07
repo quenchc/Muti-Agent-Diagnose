@@ -4,6 +4,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from app.modules.diagnosis.fit_types import DimensionName
 from app.modules.resources.api import ProjectCode, Revision
 
 Text = Annotated[
@@ -45,6 +46,8 @@ class Item(Strict):
     priority: Priority | None = None
     suggested_priority: Priority = "negotiable"
     assets: list[Label] = Field(default_factory=list, max_length=30)
+    fit_dimension: Label = ""
+    min_sources: Literal[1, 2] = 1
 
 
 class Quality(Strict):
@@ -78,6 +81,7 @@ class Card(Strict):
     needs_delivery_rate: bool = False
     batch_id: Label | None = None
     period: Period | None = None
+    fit_exclusions: list[DimensionName] = Field(default_factory=list, max_length=6)
 
     @model_validator(mode="after")
     def unique_rows(self):

@@ -4,6 +4,8 @@ import { errorMessage, request, send } from './api';
 import { diagnosisRoot } from './diagnosis-api';
 import type { Audience, Intake } from './diagnosis-api';
 import { useResource } from './resources';
+import { SolutionFitMatrix } from './SolutionFitMatrix';
+import type { FitScope, SolutionFit } from './solution-fit';
 import { LoadFailure, Loading, PageHeading } from './ui';
 
 type ReportVersion = {
@@ -12,6 +14,23 @@ type ReportVersion = {
 type ReportRows = {
   report_id: string; version_no: number; requirement_version_no: number; summary: string | null;
   rows: { row: Audience; finding: string | null; can_redraft: boolean }[];
+  solution_fit?: SolutionFit;
+  targeted_lookup?: TargetedLookup;
+  lookup_sources?: LookupSources;
+};
+type LookupGap = { label: string; number: string | null; scope: FitScope | null; candidate: string | null;
+  expert: 'solutions' | 'compliance' | 'assets' };
+type ClauseRef = { kind: 'clause'; version_id: string; region_id: string };
+type LookupFinding = { status: 'unknown' | 'partial' | 'conflict' | 'verified' | 'unsupported'; value: string | null; source_count: number;
+  evidence: (ClauseRef | { kind: 'asset' | 'quality_check' })[] };
+type LookupSources = Record<string, { label: string; url: string }>;
+type TargetedLookup = {
+  stop_reason: 'sufficient' | 'no_progress' | 'budget' | 'round_limit';
+  history: { round: number; target: LookupGap; before: LookupFinding; after: LookupFinding; inspected?: ClauseRef[];
+    change: 'fact_verified' | 'conflict_resolved' | 'candidate_excluded' | 'scope_narrowed' | 'independent_source' | null }[];
+  unresolved: LookupGap[];
+  verified_policies?: { target: LookupGap; finding: LookupFinding }[];
+  clarification: string | null;
 };
 type Plan = {
   status: 'proposed' | 'refreshed' | 'conflict' | 'applied';
@@ -88,7 +107,7 @@ export function ReportVersionPanel({ path, accountId, onDraft }: { path: string;
 
   if (resource.error) return <LoadFailure error={resource.error} onRetry={resource.refresh} />;
   if (!resource.data) return <Loading />;
-  const { version_no, requirement_version_no, summary, rows } = resource.data;
+  const { version_no, requirement_version_no, summary, rows, targeted_lookup, lookup_sources, solution_fit } = resource.data;
   return <>
     <section className="surface batch-card redraft-report" aria-label="报告查看人群">
       <div className="intake-actions">
@@ -104,9 +123,60 @@ export function ReportVersionPanel({ path, accountId, onDraft }: { path: string;
         </div>)}
       {error && <Alert type="error" showIcon title={error} />}
     </section>
+    {targeted_lookup && <LookupHistory lookup={targeted_lookup} sources={lookup_sources ?? {}} />}
+    {solution_fit && <SolutionFitMatrix fit={solution_fit} version={version_no} recheck={async () => {
+      await request<ReportRows>(`${path}/audiences`);
+    }} />}
     {preview && <DraftPreview value={preview.value} busy={busy} onApply={() => void apply()}
       onClose={() => setPreview(undefined)} onDraft={() => onDraft(preview.value.draft.id)} />}
   </>;
+}
+
+const stopLabels = {
+  sufficient: '已取得所需依据', no_progress: '本轮未改变判断，已停止补查',
+  budget: '本次调用额度已用尽', round_limit: '已达到四轮补查上限',
+};
+const changeLabels = {
+  fact_verified: '核实了原有缺口', conflict_resolved: '已解决依据冲突', candidate_excluded: '已排除候选',
+  scope_narrowed: '缩小了待核实范围', independent_source: '取得第二份独立来源',
+};
+const findingLabels = { unknown: '待核实', partial: '部分核实', conflict: '依据冲突', verified: '已有核实依据', unsupported: '确认不支持' };
+const expertLabels = { solutions: '方案专家', compliance: '安全合规专家', assets: '数据资产专家' };
+const gapLabel = ({ number, label, scope, candidate }: LookupGap) => [
+  number, label, scope?.project_code, scope?.customer_code && `客户 ${scope.customer_code}`, candidate,
+].filter(Boolean).join(' · ');
+
+function LookupCitations({ refs, sources }: { refs: LookupFinding['evidence']; sources: LookupSources }) {
+  const keys = new Set(refs.filter((ref) => ref.kind === 'clause').map((ref) => `${ref.version_id}:${ref.region_id}`));
+  const citations = [...keys].map((key) => sources[key]).filter(Boolean);
+  return citations.length > 0 && <ul className="fit-citations" aria-label="补查条款">{citations.map(({ label, url }) =>
+    <li key={url}><a href={url} target="_blank" rel="noreferrer">{label}</a></li>)}</ul>;
+}
+
+function LookupHistory({ lookup, sources }: { lookup: TargetedLookup; sources: LookupSources }) {
+  const shown = new Set(lookup.history.filter(({ after }) => after.status === 'verified' && after.value)
+    .map(({ target }) => gapLabel(target)));
+  const otherPolicies = (lookup.verified_policies ?? []).filter(({ target }) => !shown.has(gapLabel(target)));
+  return <section className="surface batch-card" aria-label="定向补查记录">
+    <h2>定向补查记录</h2>
+    <p>{stopLabels[lookup.stop_reason]}</p>
+    {lookup.history.length > 0 && <ol>{lookup.history.map(({ round, target, before, after, change, inspected }) =>
+      <li key={round}>
+        <strong>{gapLabel(target)}</strong> · {expertLabels[target.expert]}
+        <p>{before.status !== after.status && `${findingLabels[before.status]} → `}{findingLabels[after.status]} · {change ? changeLabels[change] : '没有有效进展'}
+          {change === 'independent_source' && `（${before.source_count} → ${after.source_count} 份）`}</p>
+        {after.value && after.status === 'verified' && <p>{after.value}</p>}
+        <LookupCitations refs={[...before.evidence, ...after.evidence, ...(inspected ?? [])]} sources={sources} />
+      </li>)}</ol>}
+    {otherPolicies.length > 0 && <dl>{otherPolicies.map(({ target, finding }) =>
+      <div key={gapLabel(target)}><dt>{gapLabel(target)}</dt><dd>{finding.value}
+        <LookupCitations refs={finding.evidence} sources={sources} /></dd></div>)}</dl>}
+    {lookup.unresolved.length > 0 && <>
+      <h3>待核实缺口</h3>
+      <ul>{lookup.unresolved.map((gap, index) => <li key={`${gapLabel(gap)}-${index}`}>{gapLabel(gap)}</li>)}</ul>
+    </>}
+    {lookup.clarification && <p>{lookup.clarification}</p>}
+  </section>;
 }
 
 function AudienceLine({ row }: { row: Audience }) {

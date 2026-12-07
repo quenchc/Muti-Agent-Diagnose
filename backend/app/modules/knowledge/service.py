@@ -230,12 +230,16 @@ def verify(session, actor_id, version_id, region_id, data):
                 dependencies.add(target)
     if not dependencies <= regions.keys() or region.id in data.dependencies:
         raise invalid_input("必要依赖必须是同一版本的其他条款或附表")
+    origin = (region.verification or {}).get("source_origin")
+    if "source_origin" in data.model_fields_set:
+        origin = data.source_origin.lower() if data.source_origin else None
     region.verification = {
         "text": data.text,
         "targets": targets,
         "dependencies": sorted(dependencies),
         "manual_dependencies": sorted(set(data.dependencies)),
         "unresolved": sorted(references.keys() - targets.keys()),
+        **({"source_origin": origin} if origin else {}),
     }
     version.revision += 1
     record(
@@ -359,6 +363,7 @@ def live_sources(*, current=True):
             source["pages"].label("pages"),
             source["locations"].label("locations"),
             verification["dependencies"].label("dependencies"),
+            verification["source_origin"].astext.label("source_origin"),
         )
         .select_from(DocumentVersion)
         .join(Document, Document.id == DocumentVersion.document_id)

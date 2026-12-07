@@ -144,6 +144,32 @@ def check_history(session, report_version_id):
     return [{"id": row.id, "checked_at": row.checked_at, **row.evidence} for row in rows]
 
 
+def statistics_fields(manifest):
+    uses = {
+        "milestone": [
+            "milestone_no",
+            "first_commitment_date",
+            "actual_completion_date",
+            "status",
+            "effective_due_date",
+            "cancellation_effective_date",
+        ]
+    }
+    history = manifest["assets"].get("delivery_history")
+    if history and history["business_as_of"] == manifest["business_as_of"]:
+        uses["delivery_history"] = [
+            "milestone_no",
+            "sequence_no",
+            "event_type",
+            "approved_on",
+            "previous_due_date",
+            "new_due_date",
+            "cancellation_effective_date",
+            "decision_ref",
+        ]
+    return uses
+
+
 def bound_statistics(session, actor, manifest, data):
     entry = _source(manifest, "milestone")
     projects = manifest["project_codes"]
@@ -156,28 +182,7 @@ def bound_statistics(session, actor, manifest, data):
     except ValidationError as exc:
         raise invalid_input("起始日期不能晚于结束日期") from exc
     if evidence:
-        required = [
-            "milestone_no",
-            "first_commitment_date",
-            "actual_completion_date",
-            "status",
-            "effective_due_date",
-            "cancellation_effective_date",
-        ]
-        uses = {"milestone": required}
-        history = manifest["assets"].get("delivery_history")
-        if history and history["business_as_of"] == manifest["business_as_of"]:
-            uses["delivery_history"] = [
-                "milestone_no",
-                "sequence_no",
-                "event_type",
-                "approved_on",
-                "previous_due_date",
-                "new_due_date",
-                "cancellation_effective_date",
-                "decision_ref",
-            ]
-        require_batch_fields(session, actor, manifest, uses)
+        require_batch_fields(session, actor, manifest, statistics_fields(manifest))
         result = delivery_store.delivery_statistics(session, actor, request)
     else:
         result = calculate(

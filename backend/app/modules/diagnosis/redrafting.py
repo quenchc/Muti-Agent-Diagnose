@@ -122,7 +122,22 @@ def read_report_rows(session, actor_id, report_id, version_no):
     )
     rows, findings = _audience_rows(version), _findings(report)
     summary = report.sections.get("summary")
+    lookup = report.sections.get("targeted_lookup")
+    lookup_sources = {}
+    if lookup is not None:
+        from app.modules.diagnosis.fit_sources import lookup_clause_links
+        from app.modules.diagnosis.lookup import LookupReport
+
+        lookup_sources = lookup_clause_links(
+            session, actor_id, LookupReport.model_validate(lookup), scope.projects
+        )
     return {
+        **{
+            key: report.sections[key]
+            for key in ("solution_fit", "targeted_lookup")
+            if key in report.sections
+        },
+        **({"lookup_sources": lookup_sources} if lookup is not None else {}),
         "report_id": report.report_id,
         "version_no": report.version_no,
         "requirement_version_no": version.version_no,

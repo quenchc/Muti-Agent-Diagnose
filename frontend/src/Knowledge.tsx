@@ -23,7 +23,7 @@ type Version = {
 type Reference = {
   id: string; quote: string; label: string; pages: number[]; location: string | null; target_id: string | null;
 };
-type Verification = { text: string | null; targets: Record<string, string | null>; manual_dependencies: string[] };
+type Verification = { text: string | null; targets: Record<string, string | null>; manual_dependencies: string[]; source_origin?: string };
 type SourcePart = { location: string | null; confidence: number | null; text?: string; pages: number[] };
 type Region = {
   id: string; label: string | null; kind: 'text' | 'table'; state: keyof typeof regionLabels;
@@ -32,7 +32,7 @@ type Region = {
   parser_dependencies: string[]; verification: Verification | null;
 };
 type Detail = Version & { regions: Region[] };
-type Draft = { text: string; targets: Record<string, string | null>; dependencies: string[] };
+type Draft = { text: string; targets: Record<string, string | null>; dependencies: string[]; source_origin: string };
 
 function versionPath(id: string) { return `${base}/versions/${id}`; }
 function regionName(region: Region) { return region.label ?? `${region.kind === 'table' ? '表格' : '正文'} · ${region.id}`; }
@@ -206,6 +206,7 @@ function ReviewVersion({ id, accountId, writable, onChange }: { id: string; acco
         draft={drafts[region.id] ?? {
           text: region.verification?.text ?? '', targets: region.verification?.targets ?? {},
           dependencies: region.verification?.manual_dependencies ?? [],
+          source_origin: region.verification?.source_origin ?? '',
         }}
         onEdit={(draft) => setDrafts((previous) => ({ ...previous, [region.id]: draft }))}
         onJump={setSelected}
@@ -217,9 +218,11 @@ function ReviewVersion({ id, accountId, writable, onChange }: { id: string; acco
 function RegionEditor({ region, regions, writable, busy, draft, onEdit, onJump, onVerify }: {
   region: Region; regions: Region[]; writable: boolean; busy: boolean; onJump: (target: string) => void;
   draft: Draft; onEdit: (draft: Draft) => void;
-  onVerify: (data: { text: string | null; targets: Record<string, string | null>; dependencies: string[] }) => void;
+  onVerify: (data: Omit<Draft, 'text' | 'source_origin'> & { text: string | null; source_origin: string | null }) => void;
 }) {
-  const { text: corrected, targets, dependencies } = draft;
+  const { text: corrected, targets, dependencies, source_origin } = draft;
+  const origin = source_origin.trim();
+  const validOrigin = !origin || /^[a-z0-9][a-z0-9_.-]{0,79}$/i.test(origin);
   const options = regions.filter(({ id }) => id !== region.id).map((item) => ({ value: item.id, label: `${regionName(item)} · ${regionLabels[item.state]}` }));
   const locked = !writable || ['published', 'disabled'].includes(region.state);
   const requiresText = region.issues.length > 0 || !region.text.trim();
@@ -259,13 +262,22 @@ function RegionEditor({ region, regions, writable, busy, draft, onEdit, onJump, 
         </div>;
       })}
     </section>}
-    {locked ? region.verification?.text && <pre className="knowledge-text">{region.verification.text}</pre> : <>
+    {locked ? <>
+      {region.verification?.text && <pre className="knowledge-text">{region.verification.text}</pre>}
+      {region.verification?.source_origin && <p>原始来源标识 {region.verification.source_origin}</p>}
+    </> : <>
       <label>补充必要依赖<Select mode="multiple" aria-label="补充必要依赖" value={dependencies} onChange={(values) => onEdit({ ...draft, dependencies: values })} options={options} /></label>
       <label>核实后的正文{requiresText ? '（必填）' : '（有校正时填写）'}
         <Input.TextArea rows={4} value={corrected} onChange={(event) => onEdit({ ...draft, text: event.target.value })} />
       </label>
-      <Button type="primary" loading={busy} disabled={requiresText && !corrected.trim()}
-        onClick={() => onVerify({ text: corrected.trim() ? corrected : null, targets, dependencies })}>核实并保存</Button>
+      <label>原始来源标识（选填）
+        <Input value={source_origin} maxLength={80} status={validOrigin ? undefined : 'error'}
+          placeholder="同一来源的版本、转载或转录使用同一标识"
+          onChange={(event) => onEdit({ ...draft, source_origin: event.target.value })} />
+      </label>
+      {!validOrigin && <p role="alert">请以英文字母或数字开头，其后可使用英文字母、数字、点、连字符或下划线。</p>}
+      <Button type="primary" loading={busy} disabled={!validOrigin || (requiresText && !corrected.trim())}
+        onClick={() => onVerify({ text: corrected.trim() ? corrected : null, targets, dependencies, source_origin: origin || null })}>核实并保存</Button>
     </>}
   </section>;
 }

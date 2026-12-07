@@ -42,6 +42,28 @@ class DiagnosisTask(Base):
     event_sequence: Mapped[int] = mapped_column(BigInteger, default=0)
     progress: Mapped[dict] = mapped_column(JSONB, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    queued_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.clock_timestamp()
+    )
+    execution_generation: Mapped[int] = mapped_column(default=0)
+    execution_inputs: Mapped[dict] = mapped_column(JSONB, default=dict)
+    execution_lease: Mapped[UUID | None]
+    execution_report_version_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("report_version.id")
+    )
+
+
+class DiagnosisCall(Base):
+    __tablename__ = "diagnosis_call"
+
+    task_id: Mapped[UUID] = mapped_column(
+        ForeignKey("diagnosis_task.id", ondelete="CASCADE"), primary_key=True
+    )
+    call_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    attempt: Mapped[int]
+    dispatched: Mapped[bool]
+    result: Mapped[dict] = mapped_column(JSONB)
+    retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class DiagnosisEvent(Base):

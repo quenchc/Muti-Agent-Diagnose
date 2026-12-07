@@ -396,6 +396,29 @@ def publish_report(
     ):
         raise not_found()
     access.require_read(session, actor_id, requirement)
+    if "solution_fit" in sections:
+        from app.modules.diagnosis.fit_sources import check_report_fit
+        from app.modules.diagnosis.versioning import card_for
+
+        check_report_fit(
+            session,
+            actor_id,
+            sections,
+            requirement_version.id,
+            requirement.projects,
+            card=card_for(requirement_version),
+        )
+    if "targeted_lookup" in sections:
+        from app.modules.diagnosis.fit_sources import check_report_lookup
+
+        check_report_lookup(
+            session,
+            actor_id,
+            sections,
+            requirement_version.id,
+            requirement.projects,
+            batch_id=requirement_version.data_batch_id,
+        )
     if requirement_version.data_batch_id:
         if (sections or pdf) and data_batch_fields is None:
             raise invalid_input("批次报告须登记其正文和 PDF 使用的资产字段")

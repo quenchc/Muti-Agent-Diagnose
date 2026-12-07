@@ -25,7 +25,7 @@ RESOURCES = "0003_resources"
 ASSETS = "0004_assets"
 DELIVERY = "0005_delivery_stats"
 PREVIEW = "0006_asset_preview"
-HEAD = "0016_diagnosis_progress"
+HEAD = "0018_model_budget"
 HISTORY_HEAD = "0010_history_backfill"
 LEGACY = (Path(__file__).resolve().parents[2] / "deploy/postgres/002-model-ledger.sql").read_text(
     encoding="utf-8"
@@ -191,6 +191,10 @@ def test_empty_database_upgrades_only_on_command(database):
             ("delivery_asset_version",),
             ("delivery_stat_batch",),
             ("delivery_stat_scope",),
+            ("diagnosis_budget_limit",),
+            ("diagnosis_call",),
+            ("diagnosis_checkpoint",),
+            ("diagnosis_checkpoint_write",),
             ("diagnosis_event",),
             ("diagnosis_intake",),
             ("diagnosis_task",),
@@ -206,6 +210,7 @@ def test_empty_database_upgrades_only_on_command(database):
             ("knowledge_source_statement",),
             ("knowledge_term",),
             ("knowledge_version",),
+            ("model_budget_month",),
             ("model_call_ledger",),
             ("model_price",),
             ("permission_grant",),
@@ -287,7 +292,9 @@ def test_upgrade_preserves_price_ledger_and_sequence(database, recorded_baseline
             (uuid4(),),
         )
         price = connection.execute("SELECT * FROM model_price").fetchall()
-        ledger = connection.execute("SELECT * FROM model_call_ledger").fetchall()
+        ledger = connection.execute(
+            "SELECT to_jsonb(model_call_ledger) FROM model_call_ledger"
+        ).fetchall()
 
     result = maintenance("status")
     assert result.returncode == 1
@@ -296,7 +303,16 @@ def test_upgrade_preserves_price_ledger_and_sequence(database, recorded_baseline
     upgrade()
     with database() as connection:
         assert connection.execute("SELECT * FROM model_price").fetchall() == price
-        assert connection.execute("SELECT * FROM model_call_ledger").fetchall() == ledger
+        assert (
+            connection.execute(
+                "SELECT to_jsonb(model_call_ledger) - 'retry_not_before' - 'structured_result' "
+                "FROM model_call_ledger"
+            ).fetchall()
+            == ledger
+        )
+        assert connection.execute(
+            "SELECT retry_not_before, structured_result FROM model_call_ledger"
+        ).fetchone() == (None, None)
         assert connection.execute(
             "SELECT nextval(pg_get_serial_sequence('model_price', 'id'))"
         ).fetchone() == (2,)

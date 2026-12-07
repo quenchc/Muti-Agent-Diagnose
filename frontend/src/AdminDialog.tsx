@@ -4,11 +4,12 @@ import type { ReactNode } from 'react';
 import { errorMessage } from './api';
 
 export function AdminDialog<T extends { reason: string }>({
-  title, confirm, danger, initialValues, children, onSubmit, onClose, onSave,
+  title, confirm, danger, initialValues, children, onSubmit, onClose, onSave, reasonLabel = '操作理由',
 }: {
   title: string;
   confirm: string;
   danger?: boolean;
+  reasonLabel?: string;
   initialValues?: Partial<T>;
   children?: ReactNode;
   onSubmit: (values: T) => Promise<unknown>;
@@ -39,9 +40,9 @@ export function AdminDialog<T extends { reason: string }>({
     {error && <Alert type="error" title={error} showIcon className="form-alert" />}
     <Form<T> layout="vertical" initialValues={initialValues} onFinish={submit} disabled={submitting}>
       {children}
-      <Form.Item name="reason" label="操作理由" rules={[
-        { required: true, whitespace: true, message: '请填写操作理由。' },
-        { max: 500, transform: (value?: string) => value?.trim(), message: '操作理由最多 500 个字符。' },
+      <Form.Item name="reason" label={reasonLabel} rules={[
+        { required: true, whitespace: true, message: `请填写${reasonLabel}。` },
+        { max: 500, transform: (value?: string) => value?.trim(), message: `${reasonLabel}最多 500 个字符。` },
       ]}>
         <Input.TextArea rows={3} />
       </Form.Item>

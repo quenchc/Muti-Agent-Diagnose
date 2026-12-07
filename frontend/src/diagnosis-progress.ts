@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { sessionEvent, ApiError } from './api';
 import type { Task } from './diagnosis-api';
 
@@ -35,6 +35,7 @@ type Gap = { from: number; to: number };
 type StreamState = {
   connection: 'connecting' | 'live' | 'reconnecting' | 'denied';
   snapshot?: Snapshot;
+  taskUpdate?: Task;
   events: { sequence: number; value: ProgressEvent }[];
   gaps: Gap[];
   resumedAfter: number;
@@ -97,9 +98,11 @@ export function useDiagnosisProgress(accountId: string, taskId: string) {
   const key = `cxo:diagnosis-progress:${accountId}:${taskId}`;
   const [state, setState] = useState<StreamState>(initial);
   const [generation, setGeneration] = useState(0);
+  const activeConnection = useRef<AbortController | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
+    activeConnection.current = controller;
     let wake: (() => void) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let cursor = remembered(key);
@@ -140,6 +143,7 @@ export function useDiagnosisProgress(accountId: string, taskId: string) {
         update((old) => ({
           ...old, connection: 'live',
           snapshot: reset || !old.snapshot || snapshot.sequence >= old.snapshot.sequence ? snapshot : old.snapshot,
+          taskUpdate: undefined,
         }));
       } else if (value.id !== undefined && Number.isSafeInteger(value.id) && value.id > cursor) {
         const sequence = value.id;
@@ -190,18 +194,26 @@ export function useDiagnosisProgress(accountId: string, taskId: string) {
     void connect();
     return () => {
       controller.abort();
+      activeConnection.current = null;
       clearTimeout(timer);
       wake?.();
     };
   }, [key, taskId, generation]);
 
+  function reconnect(taskUpdate?: Task) {
+    activeConnection.current?.abort();
+    setState((old) => ({ ...old, connection: 'connecting', taskUpdate: taskUpdate ?? old.taskUpdate }));
+    setGeneration((value) => value + 1);
+  }
+
   return {
     ...state,
-    reconnect: () => setGeneration((value) => value + 1),
+    reconnect: () => reconnect(),
+    applyTaskUpdate: (task: Task) => reconnect(task),
     replayAll: () => {
+      reconnect();
       remember(key, 0);
       setState((old) => ({ ...old, events: [], gaps: [], resumedAfter: 0 }));
-      setGeneration((value) => value + 1);
     },
   };
 }

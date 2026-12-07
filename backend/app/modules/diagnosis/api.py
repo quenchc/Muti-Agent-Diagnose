@@ -177,3 +177,15 @@ def reply(request: Request, task_id: UUID, data: Reply):
     with _operation(request, admin_write=True) as (session, actor):
         task = service.reply(session, actor.id, task_id, data)
         return service.task_view(session, actor.id, task)
+
+
+@task_router.post("/{task_id}/cancel")
+def cancel(request: Request, task_id: UUID):
+    with _operation(request, admin_write=True) as (session, actor):
+        return service.task_view(session, actor.id, service.cancel(session, actor.id, task_id))
+
+
+@task_router.post("/{task_id}/resume")
+def resume(request: Request, task_id: UUID):
+    with _operation(request, admin_write=True) as (session, actor):
+        return service.task_view(session, actor.id, service.resume(session, actor.id, task_id))

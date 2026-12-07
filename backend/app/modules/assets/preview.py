@@ -92,7 +92,9 @@ def _field_permissions(account_id: UUID, project_code: str, fields: list[str]):
     )
 
 
-def list_asset_versions(session: Session, account_id: UUID, project_code: str) -> list[dict]:
+def list_asset_versions(
+    session: Session, account_id: UUID, project_code: str, *, allow_quality_only: bool = False
+) -> list[dict]:
     project_code = normalize_slug(project_code)
     if not can_access_project(session, account_id, project_code):
         raise not_found()
@@ -108,7 +110,7 @@ def list_asset_versions(session: Session, account_id: UUID, project_code: str) -
         .where(
             scopes.c.project_code == project_code,
             _project_access(account_id, project_code),
-            versions.c.quality_only.is_(False),
+            True if allow_quality_only else versions.c.quality_only.is_(False),
         )
         .order_by(scopes.c.asset_code, versions.c.imported_at.desc(), scopes.c.version)
     )

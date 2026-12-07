@@ -1,4 +1,6 @@
 import { request, send } from './api';
+import type { LifecycleAction } from './diagnosis-lifecycle';
+import type { FitDimension } from './solution-fit';
 
 export const diagnosisRoot = '/diagnosis';
 export type Mode = 'qa' | 'diagnosis' | 'clarify';
@@ -10,7 +12,7 @@ export type Audience = {
   id: string; audience: string; project_codes: string[]; customer_codes: string[]; scope: string;
   grain: string | null; priority: Priority | null; suggested_priority: Priority;
 };
-export type Item = { id: string; text: string; assets: string[]; priority: Priority | null; suggested_priority: Priority };
+export type Item = { id: string; text: string; assets: string[]; priority: Priority | null; suggested_priority: Priority; fit_dimension?: string; min_sources?: 1 | 2 };
 export type Quality = { operations: string[]; authoritative_system: string; unknowns: string; other: string };
 export type Period = { kind: 'month' | 'quarter' | 'custom'; value: string; start?: string; end?: string };
 export type Card = {
@@ -18,6 +20,7 @@ export type Card = {
   data_categories: string[]; expected_outputs: string[]; audiences: Audience[]; items: Item[]; quality: Quality;
   multiple_customers: boolean; customer_codes: string[]; needs_quality_check: boolean; needs_delivery_rate: boolean;
   period: Period | null; batch_id: string | null;
+  fit_exclusions: FitDimension[];
 };
 export type Source = { kind: 'manual' | 'dialogue' | 'attachment' | 'session' | 'version'; quote?: string };
 export type Conflict = { field: keyof Card; quote: string; kind?: 'production_scope' };
@@ -27,6 +30,7 @@ export type Clarification = { id: string; text: string; reply: string | null };
 export type Task = {
   id: string; requirement_id: string; requirement_version_id: string; version_no: number; state: string;
   data_batch_id: string | null; clarification: Clarification | null; clarifications: Clarification[];
+  reason?: string | null;
 };
 export type Intake = {
   id: string; revision: number; base_version_no: number | null; qa_session_id: string | null;
@@ -42,6 +46,9 @@ export const loadOptions = (signal: AbortSignal) => request<Options>(`${diagnosi
 export const loadIntakes = (signal: AbortSignal) => request<Summary[]>(`${diagnosisRoot}/intakes`, { signal });
 export function startIntake(accountId: string, text: string, qaSessionId?: string) {
   return send<Intake>(`${diagnosisRoot}/intakes`, { text, qa_session_id: qaSessionId }, { accountId });
+}
+export function changeDiagnosisState(accountId: string, taskId: string, action: LifecycleAction) {
+  return send<Task>(`/diagnoses/${encodeURIComponent(taskId)}/${action}`, {}, { accountId });
 }
 export function uploadMaterial(accountId: string, project: string, file: File) {
   return request<Material>(`/documents?${new URLSearchParams({ project_code: project, filename: file.name })}`, {

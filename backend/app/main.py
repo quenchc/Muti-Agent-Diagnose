@@ -16,6 +16,7 @@ from app.modules.identity.api import router as identity_router
 from app.modules.identity.errors import IdentityError
 from app.modules.knowledge.api import router as knowledge_router
 from app.modules.knowledge.source_api import router as source_rules_router
+from app.modules.models.budget_api import router as budget_router
 from app.modules.operations.health import router
 from app.modules.operations.schema import schema_status
 from app.modules.qa.api import router as qa_router
@@ -103,3 +104,4 @@ app.include_router(qa_router)
 app.include_router(diagnosis_router)
 app.include_router(task_router)
 app.include_router(report_router)
+app.include_router(budget_router)

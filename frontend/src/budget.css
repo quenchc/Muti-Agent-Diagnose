@@ -1,0 +1,60 @@
+.budget-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  min-width: 0;
+  margin-bottom: 16px;
+  padding: clamp(14px, 2vw, 20px);
+  overflow-wrap: anywhere;
+}
+
+.budget-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.budget-subheading {
+  margin: 6px 0 0;
+  font-size: 16px;
+}
+
+.budget-task-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  gap: 0 10px;
+}
+
+.budget-task-search .ant-form-item {
+  flex: 0 1 365px;
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.budget-task-search > button { margin-top: 30px; }
+
+.budget-price-dates, .budget-rate-fields > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr));
+  gap: 0 12px;
+}
+
+.budget-price-dates { grid-template-columns: repeat(auto-fit, minmax(min(100%, 188px), 1fr)); }
+
+.budget-rate-fields {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.budget-rate-fields legend { padding: 0; font-weight: 650; }
+
+@media (max-width: 560px) {
+  .budget-task-search .ant-form-item { flex-basis: 100%; }
+  .budget-task-search > button { margin-top: 10px; }
+}
