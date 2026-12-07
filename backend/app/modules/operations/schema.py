@@ -111,6 +111,8 @@ CALENDAR_REVISION = "0021_work_calendar"
 CALENDAR_TABLES = {"work_calendar_config", "work_calendar_exception"}
 IMPACT_REVISION = "0022_basis_change_screening"
 IMPACT_TABLES = {"clause_mapping_revision", "basis_impact_record", "review_pause_reason"}
+REPORT_PDF_CACHE_REVISION = "0023_report_pdf_cache"
+REPORT_PDF_CACHE_TABLES = {"report_pdf_cache"}
 
 
 @dataclass(frozen=True)
@@ -200,6 +202,8 @@ def database_version(connection: Connection, scripts: ScriptDirectory) -> Schema
             required_tables = required_tables | CALENDAR_TABLES
         if IMPACT_REVISION in supported:
             required_tables = required_tables | IMPACT_TABLES
+        if REPORT_PDF_CACHE_REVISION in supported:
+            required_tables = required_tables | REPORT_PDF_CACHE_TABLES
         if not required_tables.issubset(inspector.get_table_names(schema)):
             return SchemaStatus("missing_tables", current, target)
         has_vector = connection.exec_driver_sql(

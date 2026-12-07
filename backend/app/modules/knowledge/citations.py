@@ -322,7 +322,11 @@ class DocumentCitations:
         citation = self.cite(
             region_id, start, min(start + MAX_EXCERPT, len(region["text"])) if end is None else end
         )
-        related = [self.published[key] for key in region["dependencies"] if key in self.published]
+        related = [
+            self.published[key]
+            for key in (region.get("dependencies") or ())
+            if key in self.published
+        ]
         current = set(
             self.session.scalars(
                 published_scope(self.actor_id, current=False)

@@ -416,10 +416,14 @@ def report_batch_preview(
 def download_report(request: Request, report_id: UUID, version_no: int):
     with _operation(request) as (session, actor):
         scope = access.find_version(session, "reports", report_id, version_no)
-        version = access.require_read(session, actor.id, scope)
-        if version.pdf_digest is None:
-            raise not_found()
-        return _download(session, version.pdf_digest, f"report-{version_no}.pdf", "application/pdf")
+        if scope.version.pdf_digest is not None:
+            version = access.require_read(session, actor.id, scope)
+            return _download(
+                session, version.pdf_digest, f"report-{version_no}.pdf", "application/pdf"
+            )
+        from app.modules.reports.api import build_pdf_response
+
+        return build_pdf_response(session, actor.id, report_id, version_no)
 
 
 @router.get("/citations/{citation_id}")

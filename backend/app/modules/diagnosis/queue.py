@@ -110,6 +110,47 @@ def _has_failure(result):
     )
 
 
+def _asset_observations(result):
+    items = []
+    assets_review = result.initial.experts.get("assets")
+    if assets_review is None:
+        return items
+    tool_titles = {
+        "catalog": "数据资产目录核验",
+        "preview": "受控样例预览",
+        "quality": "数据质量规则核验",
+        "statistics": "准时交付率统计",
+    }
+    for obs in assets_review.tools:
+        res = obs.result
+        partial = bool(res.limitations) or (
+            isinstance(res.data, dict)
+            and bool(res.data.get("excluded_projects") or res.data.get("partial"))
+        )
+        scope_parts = []
+        if res.scope.project_codes:
+            scope_parts.append(f"项目：{'、'.join(res.scope.project_codes)}")
+        if res.scope.asset:
+            scope_parts.append(f"资产：{res.scope.asset}")
+        summary_val = (
+            str(res.data.get("summary"))
+            if isinstance(res.data, dict) and isinstance(res.data.get("summary"), str)
+            else (" · ".join(scope_parts) or f"工具状态：{res.status}")
+        )
+        items.append(
+            {
+                "tool": obs.tool,
+                "title": tool_titles.get(obs.tool, f"资产核验（{obs.tool}）"),
+                "status": res.status,
+                "summary": summary_val,
+                "limitations": list(res.limitations),
+                "partial": partial,
+                "evidence_refs": [ref.model_dump(mode="json") for ref in res.evidence_refs],
+            }
+        )
+    return items
+
+
 def _checks(result):
     refs = [
         ref
@@ -200,6 +241,9 @@ def _finish(execution, result):
             for gap in expert.gaps
         )
         sections = result.report_sections() | {"summary": summary, "expert_gaps": _gaps(result)}
+        observations = _asset_observations(result)
+        if observations:
+            sections["asset_observations"] = observations
         card = versioning.card_for(version)
         governance = None
         if card.project_codes:

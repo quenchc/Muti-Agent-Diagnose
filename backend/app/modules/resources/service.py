@@ -452,11 +452,26 @@ def publish_report(
         if not pdf.startswith(b"%PDF-") or store is None:
             raise invalid_input("报告 PDF 文件不符合存储格式")
         pdf_digest = save_blob(session, store, BytesIO(pdf), max_bytes=len(pdf)).digest
+    persisted_sections = dict(sections)
+    if "structured_report" not in persisted_sections:
+        from app.modules.reports.builder import build_structured_snapshot
+
+        snapshot = build_structured_snapshot(
+            session,
+            actor_id,
+            requirement_version,
+            persisted_sections,
+            diagnosis_status=diagnosis_status,
+            sources=list(sources),
+            data_batch_fields=data_batch_fields,
+            data_check_ids=list(data_check_ids or ()),
+        )
+        persisted_sections["structured_report"] = snapshot.model_dump(mode="json")
     version = ReportVersion(
         report_id=report.id,
         version_no=_next_version(session, ReportVersion, ReportVersion.report_id, report.id),
         requirement_version_id=requirement_version.id,
-        sections=sections,
+        sections=persisted_sections,
         data_batch_fields=data_batch_fields or {},
         diagnosis_status=diagnosis_status,
         pdf_digest=pdf_digest,

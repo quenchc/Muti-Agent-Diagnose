@@ -16,15 +16,16 @@ const metricLabel = ({ amount, unit }: FitMetric) => {
   return amount % 60 === 0 ? `${amount / 60} 分钟` : `${amount} 秒`;
 };
 
-function Citations({ fit, ids }: { fit: SolutionFit; ids: string[] }) {
+function Citations({ fit, ids, onReadClause }: { fit: SolutionFit; ids: string[]; onReadClause?: (url: string) => void }) {
   if (!ids.length) return null;
   return <ul className="fit-citations" aria-label="版本依据">{[...new Set(ids)].map((id) => {
     const ref = fit.evidence[id];
     if (!ref) return null;
     const path = `/api/v1/documents/${encodeURIComponent(ref.document_id)}/versions/${ref.version_no}`;
     const query = new URLSearchParams({ start: `${ref.start}`, end: `${ref.end}` });
-    return <li key={id}><a href={`${path}/clauses/${encodeURIComponent(ref.region_id)}/read?${query}`}
-      target="_blank" rel="noreferrer">{ref.filename} · V{ref.version_no} · {ref.region_id}</a></li>;
+    const url = `${path}/clauses/${encodeURIComponent(ref.region_id)}/read?${query}`;
+    const label = `${ref.filename} · V${ref.version_no} · ${ref.region_id}`;
+    return <li key={id}>{onReadClause ? <button type="button" className="link-button" onClick={() => onReadClause(url)}>{label}</button> : <a href={url} target="_blank" rel="noreferrer">{label}</a>}</li>;
   })}</ul>;
 }
 
@@ -35,8 +36,8 @@ function RowLinks({ numbers, fit }: { numbers: string[]; fit: SolutionFit }) {
   })}</span>;
 }
 
-export function SolutionFitMatrix({ fit, version, recheck }: {
-  fit: SolutionFit; version: number; recheck: () => Promise<void>;
+export function SolutionFitMatrix({ fit, version, recheck, onReadClause }: {
+  fit: SolutionFit; version: number; recheck: () => Promise<void>; onReadClause?: (url: string) => void;
 }) {
   const article = useRef<HTMLElement>(null);
   const [printing, setPrinting] = useState(false);
@@ -77,7 +78,7 @@ export function SolutionFitMatrix({ fit, version, recheck }: {
         {item.advantages.map(({ number, label, evidence, measures }) => <div key={`${number}/${label}`}>
           {label}{measures.length > 0 && <> · {measures.map(({ scope, metric }) =>
             metric ? `${scopeLabel(scope)} ${metricLabel(metric)}` : '').filter(Boolean).join('、')}</>}
-          {' '}<RowLinks fit={fit} numbers={[number]} /><Citations fit={fit} ids={evidence} />
+          {' '}<RowLinks fit={fit} numbers={[number]} /><Citations fit={fit} ids={evidence} onReadClause={onReadClause} />
         </div>)}
       </div>)}
       {candidates.filter((code) => !fit.candidates[code].direct_reuse).map((code) => {
@@ -93,14 +94,14 @@ export function SolutionFitMatrix({ fit, version, recheck }: {
         <ul>{fit.gaps.map((gap) => <li key={`${gap.key}/${gap.status}/${gap.scopes.map(scopeLabel).join('/')}`}>
           <strong>{gap.candidates.join('、')}</strong> · {gap.label} · {statusLabels[gap.status]}
           {gap.scopes.length > 0 && <> · {gap.scopes.map(scopeLabel).join('、')}</>}
-          {' '}<RowLinks fit={fit} numbers={gap.numbers} /><Citations fit={fit} ids={gap.evidence} />
+          {' '}<RowLinks fit={fit} numbers={gap.numbers} /><Citations fit={fit} ids={gap.evidence} onReadClause={onReadClause} />
         </li>)}</ul>
       </div>}
       {fit.limitations.map((message) => <p className="fit-note" key={message}>{message}</p>)}
     </section>
     {candidates.length > 0 && <section className="fit-candidate-sources" aria-label="候选来源">
       <h3>候选来源</h3>
-      {candidates.map((code) => <div key={code}><strong>{code}</strong><Citations fit={fit} ids={fit.candidates[code].sources} /></div>)}
+      {candidates.map((code) => <div key={code}><strong>{code}</strong><Citations fit={fit} ids={fit.candidates[code].sources} onReadClause={onReadClause} /></div>)}
     </section>}
     {dimensions.map((name) => {
       const dimension = fit.dimensions[name];
@@ -132,7 +133,7 @@ export function SolutionFitMatrix({ fit, version, recheck }: {
                       {scopeLabel(scope)} · {conflict ? '依据冲突，待核实' : statusLabels[status]}{metric && <> · {metricLabel(metric)}</>}
                       {row.min_sources === 2 && (status === 'supported' || fact_status === 'supported') &&
                         <> · 已核实 {source_count ?? 0}/2 份独立来源</>}
-                      <Citations fit={fit} ids={evidence} />
+                      <Citations fit={fit} ids={evidence} onReadClause={onReadClause} />
                     </div>)}
                   </div>)}</td></tr>;
               })}</tbody>

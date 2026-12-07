@@ -1,6 +1,7 @@
-import { Alert, Button, Empty, Input, Modal, Select, Space, Tag } from 'antd';
+import { Alert, Button, Empty, Input, Select, Space, Tag } from 'antd';
 import { useCallback, useRef, useState } from 'react';
 import { api, errorMessage, request, send } from './api';
+import { ClauseReader } from './ClauseReader';
 import { diagnosisRoot, loadOptions, startIntake } from './diagnosis-api';
 import type { Material, Mode } from './diagnosis-api';
 import { MaterialPicker } from './DiagnosisMaterials';
@@ -53,11 +54,6 @@ type Attempt = { number: number; created_at: string; state: string; retrieval: s
 type Question = { id: string; query: string; state: string; answer: string | null; attempt: number; sources: Source[]; options: Option[]; history: Attempt[] };
 type Session = { id: string; project_codes: string[]; preference: string; created_at: string };
 type Conversation = Session & { questions: Question[] };
-type Clause = {
-  citation: Source & { location: { kind: string; lines?: number[]; paragraphs?: number[]; sheet?: string; cells?: string; areas?: { page: number }[] } };
-  text: string;
-  references: { region_id: string; label: string; read_url: string }[];
-};
 
 const loadSessions = (signal: AbortSignal) => request<Session[]>(sessionsPath, { signal });
 const timestamp = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -211,7 +207,7 @@ function ConversationPanel({ id, accountId, projectNames, onDiagnose }: {
         disabled={busy} onChange={(event) => { setQuery(event.target.value); setSuggested(undefined); }} />
       <Button type="primary" htmlType="submit" loading={busy} disabled={!query.trim()}>发送问题</Button>
     </form>
-    {reading && <ClauseReader key={reading} url={reading} onClose={() => setReading(undefined)} onRead={setReading} />}
+    {reading && <ClauseReader url={reading} onClose={() => setReading(undefined)} onRead={setReading} />}
   </section>;
 }
 
@@ -305,27 +301,4 @@ function Sources({ sources, title, onRead }: { sources: Source[]; title: string;
       </li>)}
     </ul>
   </section>;
-}
-
-function ClauseReader({ url, onClose, onRead }: { url: string; onClose: () => void; onRead: (url: string) => void }) {
-  const load = useCallback((signal: AbortSignal) => request<Clause>(url.replace(/^\/api\/v1(?=\/)/, ''), { signal }), [url]);
-  const clause = useResource(load, 10_000, true);
-  const data = clause.data;
-  const location = data?.citation.location;
-  const pages = location?.areas && [...new Set(location.areas.map((area) => area.page))].join('、');
-  return <Modal open title={data ? `${data.citation.filename} · v${data.citation.version_no}` : '条款原文'}
-    onCancel={onClose} footer={<Button onClick={onClose}>关闭</Button>}>
-    {clause.error ? <LoadFailure error={clause.error} onRetry={clause.refresh} /> : !data ? <Loading /> : <>
-      <Space wrap>
-        {location?.lines && <Tag>行 {location.lines.join('–')}</Tag>}
-        {location?.paragraphs && <Tag>段 {location.paragraphs.join('–')}</Tag>}
-        {location?.cells && <Tag>{location.sheet} · {location.cells}</Tag>}
-        {pages && <Tag>页 {pages}</Tag>}
-      </Space>
-      <blockquote>{data.citation.excerpt}</blockquote>
-      <div className="qa-clause">{data.text}</div>
-      {data.references.map((reference) => <Button key={reference.region_id} type="link"
-        onClick={() => onRead(reference.read_url)}>{reference.label}</Button>)}
-    </>}
-  </Modal>;
 }

@@ -1,11 +1,17 @@
 from pydantic import ValidationError
-from sqlalchemy import select, update
+from sqlalchemy import func, or_, select, update
 
 from app.modules.diagnosis import service, versioning
 from app.modules.diagnosis.models import Intake
 from app.modules.identity.errors import IdentityError, invalid_input, not_found
 from app.modules.resources import access
-from app.modules.resources.models import ReportVersion, Requirement, RequirementVersion
+from app.modules.resources.models import (
+    ReportVersion,
+    Requirement,
+    RequirementVersion,
+    ReviewTask,
+    VersionShare,
+)
 
 DIMENSIONS = {
     "audience": "查看人群",
@@ -22,28 +28,59 @@ FINDING_LABELS = {
 
 
 def report_versions(session, actor_id):
+    shared_ids = select(VersionShare.report_version_id).where(
+        VersionShare.recipient_id == actor_id,
+        VersionShare.revoked_at.is_(None),
+        VersionShare.report_version_id.is_not(None),
+    )
     rows = session.execute(
-        select(ReportVersion, RequirementVersion)
+        select(ReportVersion, RequirementVersion, Requirement.owner_id)
         .join(RequirementVersion, RequirementVersion.id == ReportVersion.requirement_version_id)
         .join(Requirement, Requirement.id == RequirementVersion.requirement_id)
-        .where(Requirement.owner_id == actor_id)
+        .where(or_(Requirement.owner_id == actor_id, ReportVersion.id.in_(shared_ids)))
         .order_by(ReportVersion.created_at.desc(), ReportVersion.id)
         .limit(100)
     ).all()
+    report_ids = {report.report_id for report, _, _ in rows}
+    latest_by_report = {}
+    if report_ids:
+        latest_by_report = dict(
+            session.execute(
+                select(ReportVersion.report_id, func.max(ReportVersion.version_no))
+                .where(ReportVersion.report_id.in_(report_ids))
+                .group_by(ReportVersion.report_id)
+            ).all()
+        )
+    version_ids = [report.id for report, _, _ in rows]
+    reviews_by_version = {}
+    if version_ids:
+        reviews_by_version = {
+            rt.report_version_id: rt.status
+            for rt in session.scalars(
+                select(ReviewTask).where(ReviewTask.report_version_id.in_(version_ids))
+            )
+        }
     results = []
-    for report, version in rows:
+    for report, version, owner_id in rows:
         try:
-            access.require_read(session, actor_id, access.scope_for(session, report))
-            access.require_read(session, actor_id, access.scope_for(session, version))
+            scope = access.scope_for(session, report)
         except IdentityError as error:
             if error.status != 404:
                 raise
             continue
+        if not access._base_read_allowed(session, actor_id, scope):
+            continue
+        latest_no = latest_by_report.get(report.report_id, report.version_no)
         results.append(
             {
                 "report_id": report.report_id,
                 "version_no": report.version_no,
+                "latest_version_no": latest_no,
+                "is_latest_version": report.version_no == latest_no,
                 "requirement_version_no": version.version_no,
+                "diagnosis_status": report.diagnosis_status,
+                "review_status": reviews_by_version.get(report.id, "not_triggered"),
+                "shared": owner_id != actor_id,
                 "created_at": report.created_at,
                 "goal": version.fields.get("goal")
                 if isinstance(version.fields.get("goal"), str)
@@ -57,7 +94,8 @@ def _report_scope(session, actor_id, report_id, version_no):
     scope = access.find_version(session, "reports", report_id, version_no)
     report = access.require_read(session, actor_id, scope)
     version = session.get(RequirementVersion, report.requirement_version_id)
-    access.require_read(session, actor_id, access.scope_for(session, version))
+    if version is None:
+        raise not_found()
     return scope, report, version
 
 

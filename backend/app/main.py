@@ -24,6 +24,7 @@ from app.modules.models.budget_api import router as budget_router
 from app.modules.operations.health import router
 from app.modules.operations.schema import schema_status
 from app.modules.qa.api import router as qa_router
+from app.modules.reports.api import router as reports_router
 from app.modules.resources.api import router as resources_router
 from app.modules.resources.storage import BlobTooLarge, BlobUnavailable
 
@@ -109,6 +110,7 @@ app.include_router(qa_router)
 app.include_router(diagnosis_router)
 app.include_router(task_router)
 app.include_router(report_router)
+app.include_router(reports_router)
 app.include_router(budget_router)
 app.include_router(rules_router)
 app.include_router(governance_router)

@@ -377,3 +377,27 @@ button { font: inherit; }
   .asset-preview-filters { grid-template-columns: minmax(0, 1fr); }
   .knowledge-controls, .knowledge-review { grid-template-columns: minmax(0, 1fr); }
 }
+
+
+/* M08-B1 Web Report & Clause Reader */
+.web-report { display: grid; gap: 16px; }
+.report-meta-line { margin: 4px 0 8px; }
+.report-toc-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px 16px; margin: 10px 0 0; padding: 0; list-style: none; }
+.report-toc-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 7px; background: #f8fafd; }
+.report-chapter-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 8px; margin-bottom: 10px; border-bottom: 1px solid var(--line); }
+.report-chapter-header h3 { margin: 0; }
+.report-block { border: 1px solid var(--line); border-left: 3px solid #94a3b8; border-radius: 7px; padding: 10px 14px; margin-bottom: 10px; background: #fbfcfe; }
+.report-block-ai_analysis { border-left-color: #1677ff; }
+.report-block-gap { border-left-color: #fa8c16; background: #fffbf5; }
+.report-block-human_review { border-left-color: #722ed1; background: #faf5ff; }
+.report-block ul { margin: 6px 0 0 18px; padding: 0; }
+.report-empty-reason { padding: 10px 14px; border-left: 3px solid #94a3b8; background: #f7f9fc; color: #475569; border-radius: 4px; margin-bottom: 8px; }
+.report-supplement { margin-top: 10px; padding: 12px 14px; border: 1px dashed #6ea87a; border-radius: 8px; background: #f6fbf7; }
+.report-subpanel { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.report-evidence-chips { margin-top: 6px; }
+.clause-reader { display: grid; gap: 12px; }
+.clause-meta { margin-bottom: 4px; }
+.clause-excerpt blockquote { margin: 6px 0 0; padding: 8px 12px; border-left: 3px solid #1677ff; background: #f4f8ff; border-radius: 4px; }
+.clause-references { padding-top: 8px; border-top: 1px solid var(--line); display: grid; gap: 6px; }
+.link-button { border: 0; padding: 0; background: transparent; color: #1677ff; cursor: pointer; text-align: left; }
+.link-button:hover { text-decoration: underline; }
