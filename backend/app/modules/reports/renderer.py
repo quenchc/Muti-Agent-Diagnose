@@ -54,10 +54,11 @@ def _locate_weasyprint_exe() -> str | None:
     configured = os.environ.get("CXO_WEASYPRINT_EXE")
     if configured and Path(configured).is_file():
         return configured
-    repo_root = Path(__file__).resolve().parents[4]
-    candidate = repo_root / ".runtime/tools/weasyprint-70/onedir/weasyprint/weasyprint.exe"
-    if candidate.is_file():
-        return str(candidate)
+    parents = Path(__file__).resolve().parents
+    if len(parents) > 4:
+        candidate = parents[4] / ".runtime/tools/weasyprint-70/onedir/weasyprint/weasyprint.exe"
+        if candidate.is_file():
+            return str(candidate)
     return None
 
 

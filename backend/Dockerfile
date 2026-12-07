@@ -5,6 +5,16 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PATH="/opt/cxo/.venv/bin:$PATH"
 
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libpango-1.0-0 \
+        libpangoft2-1.0-0 \
+        libharfbuzz-subset0 \
+        libgdk-pixbuf-2.0-0 \
+        shared-mime-info \
+        fonts-noto-cjk \
+    && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /opt/cxo
 COPY --from=uv /uv /usr/local/bin/uv
 COPY pyproject.toml uv.lock ./
