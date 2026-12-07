@@ -543,6 +543,7 @@ def task_view(session, actor_id, task):
         "data_batch_id": version.data_batch_id,
         "clarification": task.clarifications[-1] if task.clarifications else None,
         "clarifications": task.clarifications[-30:],
+        "basis_pause": task.basis_pause,
     }
 
 
@@ -588,7 +589,7 @@ def resume(session, actor_id, task_id):
         return task
     if task.state not in {"paused", "incomplete", "cancelled", "manual_confirmation"}:
         raise IdentityError("task_state_changed", "当前状态不能恢复诊断", 409)
-    if task.progress.get("reason") in {"rule_changed", "version_changed"}:
+    if task.progress.get("reason") in {"rule_changed", "version_changed"} or task.basis_pause:
         raise IdentityError("task_state_changed", "依据已变化，请提交新诊断", 409)
     if task.state == "paused" and task.progress.get("reason") in {
         "monthly_budget",

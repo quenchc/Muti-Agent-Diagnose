@@ -138,7 +138,16 @@ class ReviewTask(Base):
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     report_version_id: Mapped[UUID] = mapped_column(ForeignKey("report_version.id"))
+    status: Mapped[str] = mapped_column(Text, default="in_review")
+    withdraw_reason: Mapped[str | None] = mapped_column(Text)
+    withdrawn_by: Mapped[UUID | None] = mapped_column(ForeignKey("account.id"))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    close_reason: Mapped[str | None] = mapped_column(Text)
+    superseded_by_version_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("requirement_version.id")
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class ReviewItem(Base):
@@ -148,6 +157,35 @@ class ReviewItem(Base):
     task_id: Mapped[UUID] = mapped_column(ForeignKey("review_task.id"))
     role: Mapped[str] = mapped_column(Text)
     assignee_id: Mapped[UUID | None] = mapped_column(ForeignKey("account.id"))
+    project_codes: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list)
+    status: Mapped[str] = mapped_column(Text, default="open")
+    unassigned_reason: Mapped[str | None] = mapped_column(Text)
+    reasons: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    gaps: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    evidence_refs: Mapped[list[dict]] = mapped_column(JSONB, default=list)
+    rule_refs: Mapped[list[dict]] = mapped_column(JSONB, default=list)
+    assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sla_business_days: Mapped[int] = mapped_column(default=3)
+    active_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    elapsed_work_seconds: Mapped[int] = mapped_column(default=0)
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    close_reason: Mapped[str | None] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ReviewItemEntry(Base):
+    __tablename__ = "review_item_entry"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    review_item_id: Mapped[UUID] = mapped_column(ForeignKey("review_item.id", ondelete="CASCADE"))
+    asset_code: Mapped[str] = mapped_column(Text)
+    project_codes: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list)
+    reasons: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    evidence_refs: Mapped[list[dict]] = mapped_column(JSONB, default=list)
+    gaps: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    status: Mapped[str] = mapped_column(Text, default="open")
 
 
 class ReviewMaterial(Base):
@@ -164,7 +202,12 @@ class ReviewOpinion(Base):
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     review_item_id: Mapped[UUID] = mapped_column(ForeignKey("review_item.id"))
+    entry_id: Mapped[UUID | None] = mapped_column(ForeignKey("review_item_entry.id"))
+    asset_code: Mapped[str | None] = mapped_column(Text)
     author_id: Mapped[UUID] = mapped_column(ForeignKey("account.id"))
     action: Mapped[str] = mapped_column(Text)
     comments: Mapped[str] = mapped_column(Text)
+    missing_materials: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    required_conditions: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    evidence_basis: Mapped[list[str]] = mapped_column(JSONB, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -1,8 +1,9 @@
 import re
 from datetime import date
+from types import SimpleNamespace
 from unicodedata import normalize
 
-from sqlalchemy import or_, select
+from sqlalchemy import Text, column, or_, select, table
 
 from app.modules.identity.access import project_scope
 from app.modules.identity.audit import record
@@ -14,6 +15,14 @@ from app.modules.knowledge.source_models import SourceRule, SourceStatement
 DEFAULTS = {"capability": ["capability"], "field": ["catalog"], "access": ["policy"]}
 DEFAULT_VERSION = "source-map-v1"
 SENTENCE_BOUNDARY = re.compile(r"[。！？!?；;\n]|\.(?=\s|$)")
+SINGLE_SOURCE_GUARDRAIL = "该说法在核实前不能用于认定必需条件满足、降低风险或跳过审核。"
+
+asset_project_table = table(
+    "asset_project",
+    column("project_id", Text),
+    column("project_type", Text),
+    column("region", Text),
+)
 
 
 def statement_context(text: str, start: int, end: int) -> tuple[int, int]:
@@ -28,12 +37,50 @@ def projects_for(session, actor_id):
     return {row.project_code for row in session.execute(project_scope(actor_id))}
 
 
-def applies(config, project, day):
-    return (
-        (not config["project_codes"] or project in config["project_codes"])
-        and config["valid_from"] <= day
-        and (config["valid_until"] is None or day <= config["valid_until"])
+def project_attributes(session, project_codes=None) -> dict[str, dict[str, str]]:
+    query = select(
+        asset_project_table.c.project_id,
+        asset_project_table.c.project_type,
+        asset_project_table.c.region,
     )
+    if project_codes is not None:
+        codes = list(project_codes)
+        if not codes:
+            return {}
+        query = query.where(asset_project_table.c.project_id.in_(codes))
+    return {
+        row.project_id: {"project_type": row.project_type, "region": row.region}
+        for row in session.execute(query)
+    }
+
+
+def applies(config, project, day, *, project_meta=None, fact_key=None):
+    if config["valid_from"] > day:
+        return False
+    if config["valid_until"] is not None and day > config["valid_until"]:
+        return False
+    fact_keys = config.get("fact_keys") or []
+    if fact_keys and fact_key is not None and fact_key not in fact_keys:
+        return False
+    codes = config.get("project_codes") or []
+    if codes and project not in codes:
+        return False
+    if project in (config.get("exclude_project_codes") or []):
+        return False
+    meta = project_meta or {}
+    types = config.get("project_types") or []
+    if types and meta.get("project_type") not in types:
+        return False
+    excluded_types = config.get("exclude_project_types") or []
+    if excluded_types and meta.get("project_type") in excluded_types:
+        return False
+    regions = config.get("regions") or []
+    if regions and meta.get("region") not in regions:
+        return False
+    excluded_regions = config.get("exclude_regions") or []
+    if excluded_regions and meta.get("region") in excluded_regions:
+        return False
+    return True
 
 
 def statement_scope(actor_id, *, current=True):
@@ -103,21 +150,25 @@ def add_statement(session, actor_id, version_id, data):
     }
 
 
-def unsuperseded_rules(rows, project, day):
-    rules = [rule for rule in rows if applies(rule.config, project, day)]
-    superseded = {rule.config["replaces"] for rule in rules if rule.config["replaces"]}
+def unsuperseded_rules(rows, project, day, *, project_meta=None, fact_key=None):
+    rules = [
+        rule
+        for rule in rows
+        if applies(rule.config, project, day, project_meta=project_meta, fact_key=fact_key)
+    ]
+    superseded = {rule.config["replaces"] for rule in rules if rule.config.get("replaces")}
     return [rule for rule in rules if str(rule.id) not in superseded]
 
 
-def active_rules(rows, project, day):
-    rules = unsuperseded_rules(rows, project, day)
+def active_rules(rows, project, day, *, project_meta=None, fact_key=None):
+    rules = unsuperseded_rules(rows, project, day, project_meta=project_meta, fact_key=fact_key)
     if not rules:
         return []
     priority = min(rule.config["priority"] for rule in rules)
     return [rule for rule in rules if rule.config["priority"] == priority]
 
 
-def _rule_ranks(session, topic, project, day, proposal):
+def _rule_ranks(session, topic, project, day, proposal, *, project_meta=None, fact_key=None):
     rules = list(
         session.scalars(
             select(SourceRule)
@@ -130,7 +181,12 @@ def _rule_ranks(session, topic, project, day, proposal):
     )
     if proposal is not None and proposal.topic == topic:
         rules.append(proposal)
-    active = active_rules(rules, project, day)
+    meta = (
+        project_meta
+        if project_meta is not None
+        else project_attributes(session, [project]).get(project)
+    )
+    active = active_rules(rules, project, day, project_meta=meta, fact_key=fact_key)
     if not active:
         ranks = {kind: i for i, kind in enumerate(DEFAULTS.get(topic, []))}
         return ranks, [DEFAULT_VERSION] if ranks else []
@@ -138,7 +194,53 @@ def _rule_ranks(session, topic, project, day, proposal):
     for rule in active:
         for index, kind in enumerate(rule.config["order"]):
             ranks[kind] = min(index, ranks.get(kind, index))
-    return ranks, [{"id": rule.id, "version_no": rule.version_no} for rule in active]
+    return ranks, [
+        {
+            "id": rule.id,
+            "topic": rule.topic,
+            "version_no": rule.version_no,
+            "reason": rule.config.get("reason", ""),
+            "published_by": rule.published_by,
+            "published_at": rule.published_at,
+        }
+        for rule in active
+    ]
+
+
+def _single_source_claim(fact, item) -> dict:
+    citation = item["citation"]
+    basis = {
+        "capability": "需核对目标系统版本的已审核能力说明",
+        "field": "需核对当前已发布的资产数据目录",
+        "access": "需核对当前生效的授权与访问制度",
+    }.get(fact.topic, "需核对当前有效业务约定或权威资料")
+    return {
+        "status": "needs_verification",
+        "status_label": "待核实",
+        "statement": item["value"],
+        "presentation": f"该资料记载：{item['value']}",
+        "document_version": citation.get("version_no"),
+        "version_id": citation.get("version_id"),
+        "filename": citation.get("filename"),
+        "location": {
+            "region_id": citation.get("region_id"),
+            "start": citation.get("start"),
+            "end": citation.get("end"),
+            "excerpt": citation.get("excerpt"),
+            "read_url": citation.get("read_url"),
+        },
+        "applicable_scope": {
+            "project_code": item["project_code"],
+            "system_code": item["system_code"],
+            "valid_from": item["valid_from"],
+            "valid_until": item["valid_until"],
+        },
+        "verification_basis": basis,
+        "verifier": None,
+        "verifier_status": "unknown",
+        "verifier_label": "核实人未知",
+        "guardrails": SINGLE_SOURCE_GUARDRAIL,
+    }
 
 
 def decide(
@@ -152,6 +254,7 @@ def decide(
     exact_system=False,
     include_context=False,
     accepts=None,
+    project_meta=None,
 ):
     documents = {} if documents is None else documents
     stmt = statement_scope(actor_id)
@@ -173,7 +276,13 @@ def decide(
         )
     )
     ranks, rule_versions = _rule_ranks(
-        session, fact.topic, fact.project_code, as_of.isoformat(), proposal
+        session,
+        fact.topic,
+        fact.project_code,
+        as_of.isoformat(),
+        proposal,
+        project_meta=project_meta,
+        fact_key=fact.fact_key,
     )
 
     considered, superseded = [], {}
@@ -222,6 +331,7 @@ def decide(
         and (item["source_kind"] != "capability" or item["reviewed"])
     ]
     adopted = []
+    unverified_claim = None
     if ranked:
         top = min(ranks[item["source_kind"]] for item in ranked)
         preferred = [item for item in ranked if ranks[item["source_kind"]] == top]
@@ -236,7 +346,10 @@ def decide(
     elif _different(applicable):
         state, reason = "conflict", "现有资料记载矛盾，缺少可消解冲突的适用规则"
     elif applicable:
-        state, reason = "needs_verification", "该资料记载如下，仍需可适用的权威资料或有权负责人核实"
+        state = "needs_verification"
+        reason = "未配置适用来源规则，该资料记载需人工核实，核实前不能作为确定结论"
+        if len(applicable) == 1:
+            unverified_claim = _single_source_claim(fact, applicable[0])
     else:
         state, reason = "no_result", "当前范围无适用的已发布来源"
 
@@ -251,13 +364,60 @@ def decide(
             "capability": "适用系统的负责人或该系统已审核的能力说明",
             "field": "数据负责人或当前已发布的数据目录",
             "access": "权限规则负责人或当前生效的制度和权限规则",
-        }.get(fact.topic, "适用的权威资料，具体核实人待确认")
+        }.get(fact.topic, "当前有效业务约定或权威资料（核实人未知）")
         if state != "confirmed"
         else None,
+        "unverified_claim": unverified_claim,
         "rule_versions": rule_versions,
         "adopted": adopted,
         "considered": considered,
     }
+
+
+def resolve_project_sources(session, actor_id, project_codes, as_of: date) -> list[dict]:
+    """Resolve every readable source statement within authorized project scope for a report."""
+    allowed = projects_for(session, actor_id)
+    scoped_projects = [code for code in project_codes if code in allowed]
+    if not scoped_projects:
+        return []
+    stmt = statement_scope(actor_id)
+    cols = stmt.selected_columns
+    pairs = list(
+        session.execute(
+            stmt.with_only_columns(
+                cols.project_code,
+                SourceStatement.topic,
+                SourceStatement.fact_key,
+            )
+            .where(
+                cols.project_code.in_(scoped_projects),
+                SourceStatement.valid_from <= as_of,
+                or_(SourceStatement.valid_until.is_(None), SourceStatement.valid_until >= as_of),
+            )
+            .distinct()
+            .order_by(cols.project_code, SourceStatement.topic, SourceStatement.fact_key)
+        )
+    )
+    if not pairs:
+        return []
+    meta_by_project = project_attributes(session, scoped_projects)
+    documents = {}
+    return [
+        decide(
+            session,
+            actor_id,
+            SimpleNamespace(
+                project_code=project_code,
+                topic=topic,
+                fact_key=fact_key,
+                system_code=None,
+            ),
+            as_of,
+            documents=documents,
+            project_meta=meta_by_project.get(project_code),
+        )
+        for project_code, topic, fact_key in pairs
+    ]
 
 
 def _different(items):
@@ -271,8 +431,19 @@ def resolve(session, actor_id, data):
     facts = [fact for fact in data.facts if fact.project_code in allowed]
     if not facts:
         raise not_found()
+    meta_by_project = project_attributes(session, {fact.project_code for fact in facts})
     documents = {}
-    decisions = [decide(session, actor_id, fact, data.as_of, documents=documents) for fact in facts]
+    decisions = [
+        decide(
+            session,
+            actor_id,
+            fact,
+            data.as_of,
+            documents=documents,
+            project_meta=meta_by_project.get(fact.project_code),
+        )
+        for fact in facts
+    ]
     ids = {item["id"] for decision in decisions for item in decision["considered"]}
     if ids:
         current = {

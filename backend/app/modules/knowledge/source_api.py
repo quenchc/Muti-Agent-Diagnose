@@ -14,6 +14,8 @@ router = APIRouter(prefix=PREFIX, dependencies=[Depends(require_same_origin)])
 RULES = "/admin/knowledge/source-rules"
 Code = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_.-]{0,79}$")]
 Authority = Literal["capability", "catalog", "policy", "other"]
+ProjectType = Literal["research", "production", "handoff"]
+RegionCode = Literal["CN", "overseas"]
 
 
 class Interval(Payload):
@@ -53,7 +55,17 @@ class Resolution(Payload):
 
 class Rule(Interval):
     topic: Code
+    fact_keys: Annotated[list[Code], Field(max_length=50)] = Field(default_factory=list)
     project_codes: Annotated[list[ProjectCode], Field(max_length=100)] = Field(default_factory=list)
+    project_types: Annotated[list[ProjectType], Field(max_length=3)] = Field(default_factory=list)
+    regions: Annotated[list[RegionCode], Field(max_length=2)] = Field(default_factory=list)
+    exclude_project_codes: Annotated[list[ProjectCode], Field(max_length=100)] = Field(
+        default_factory=list
+    )
+    exclude_project_types: Annotated[list[ProjectType], Field(max_length=3)] = Field(
+        default_factory=list
+    )
+    exclude_regions: Annotated[list[RegionCode], Field(max_length=2)] = Field(default_factory=list)
     priority: Annotated[int, Field(ge=1, le=100)] = 10
     order: Annotated[list[Authority], Field(min_length=1, max_length=4)]
     reason: Annotated[str, Field(min_length=1, max_length=500)]

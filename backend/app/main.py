@@ -11,6 +11,10 @@ from app.modules.assets.api import router as assets_router
 from app.modules.assets.quality_admin_api import router as quality_admin_router
 from app.modules.diagnosis.api import report_router, task_router
 from app.modules.diagnosis.api import router as diagnosis_router
+from app.modules.governance.api import governance_router, rules_router
+from app.modules.governance.calendar_api import calendar_router
+from app.modules.governance.impact_api import impact_router
+from app.modules.governance.review_api import review_router
 from app.modules.identity.api import PREFIX
 from app.modules.identity.api import router as identity_router
 from app.modules.identity.errors import IdentityError
@@ -38,7 +42,8 @@ app = FastAPI(title="CXO 诊断智能体 API", lifespan=lifespan)
 @app.exception_handler(IdentityError)
 async def identity_error(request: Request, error: IdentityError):
     return JSONResponse(
-        {"code": error.code, "message": str(error), "details": None}, status_code=error.status
+        {"code": error.code, "message": str(error), "details": error.details},
+        status_code=error.status,
     )
 
 
@@ -105,3 +110,8 @@ app.include_router(diagnosis_router)
 app.include_router(task_router)
 app.include_router(report_router)
 app.include_router(budget_router)
+app.include_router(rules_router)
+app.include_router(governance_router)
+app.include_router(review_router)
+app.include_router(calendar_router)
+app.include_router(impact_router)

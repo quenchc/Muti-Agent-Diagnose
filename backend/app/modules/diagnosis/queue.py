@@ -2,16 +2,22 @@ import logging
 import os
 from uuid import uuid4
 
-from sqlalchemy import Text, cast, column, func, select, table
+from fastapi.encoders import jsonable_encoder
+from sqlalchemy import Date, Text, cast, column, func, select, table
 from sqlalchemy.exc import OperationalError
 
 from app.database import session_scope
-from app.modules.diagnosis import progress, service
+from app.modules.diagnosis import progress, service, versioning
 from app.modules.diagnosis.execution import execution_for
 from app.modules.diagnosis.execution_types import QualityRef
 from app.modules.diagnosis.models import DiagnosisTask
 from app.modules.diagnosis.reliability import DurableExecution, authority, capture_inputs
+from app.modules.governance.extractor import extract_facts_from_diagnosis
+from app.modules.governance.impact import record_in_flight_receipt
+from app.modules.governance.review_service import start_review_for_report
+from app.modules.governance.rules_service import evaluate_governance
 from app.modules.identity.errors import IdentityError
+from app.modules.knowledge.source_selection import resolve_project_sources
 from app.modules.models.ledger import PostgresLedger
 from app.modules.resources.models import ReportVersion
 from app.modules.resources.service import publish_report
@@ -117,6 +123,27 @@ def _checks(result):
 
 def _finish(execution, result):
     with session_scope() as session:
+        locked_task = session.get(
+            DiagnosisTask, execution.task_id, with_for_update=True, populate_existing=True
+        )
+        if (
+            locked_task is not None
+            and locked_task.basis_pause is not None
+            and locked_task.state in {"rule_paused", "awaiting_clarification"}
+            and locked_task.execution_generation == execution.generation
+            and locked_task.execution_lease == execution.lease
+        ):
+            record_in_flight_receipt(
+                session,
+                locked_task.id,
+                step_name="summary",
+                payload={
+                    "summary_ready": True,
+                    "experts": sorted(result.initial.experts.keys()),
+                },
+                is_summary=True,
+            )
+            return
         task, actor, version = execution.verify(session, lock=True)
         execution.check_inputs(session, task, actor, version)
         reason = result.pause_reason or ""
@@ -173,6 +200,26 @@ def _finish(execution, result):
             for gap in expert.gaps
         )
         sections = result.report_sections() | {"summary": summary, "expert_gaps": _gaps(result)}
+        card = versioning.card_for(version)
+        governance = None
+        if card.project_codes:
+            today = session.scalar(select(cast(func.timezone("Asia/Shanghai", func.now()), Date)))
+            source_resolutions = jsonable_encoder(
+                resolve_project_sources(session, actor, card.project_codes, today)
+            )
+            if source_resolutions:
+                sections["source_resolutions"] = source_resolutions
+            facts = extract_facts_from_diagnosis(
+                session, card, result, source_resolutions=source_resolutions
+            )
+            governance = evaluate_governance(
+                session,
+                actor,
+                facts,
+                submitter_id=actor,
+                require_project_access=False,
+            )
+            sections["governance"] = governance.model_dump(mode="json")
         previous = (
             session.get(ReportVersion, task.execution_report_version_id)
             if task.execution_report_version_id
@@ -190,6 +237,8 @@ def _finish(execution, result):
             data_batch_fields={} if version.data_batch_id else None,
         )
         task.execution_report_version_id = report.id
+        if governance is not None and governance.review.triggered_roles:
+            start_review_for_report(session, actor, report.id, system_initiated=True)
         if needs_clarification:
             service.request_clarification(session, task.id, result.clarification)
         else:

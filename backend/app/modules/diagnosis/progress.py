@@ -30,6 +30,7 @@ Reason = Literal[
     "unknown_receipt",
     "version_changed",
     "rule_changed",
+    "rule_applicability_pending",
 ]
 EXECUTION_ROUNDS_KEY = "_execution_rounds_started"
 LOOKUP_TARGETS_KEY = "_lookup_targets"
@@ -59,6 +60,7 @@ class Status(Strict):
     state: Literal[
         "queued",
         "running",
+        "awaiting_clarification",
         "paused",
         "completed",
         "failed",
@@ -110,9 +112,10 @@ class ReportReady(Strict):
 
 Update = Submitted | Status | Expert | Tool | Lookup | Retry | Clarification | ReportReady
 TRANSITIONS = {
-    "queued": {"running", "paused", "failed", "cancelled", "rule_paused"},
+    "queued": {"running", "awaiting_clarification", "paused", "failed", "cancelled", "rule_paused"},
     "running": {
         "queued",
+        "awaiting_clarification",
         "paused",
         "completed",
         "failed",
@@ -122,7 +125,7 @@ TRANSITIONS = {
         "manual_confirmation",
     },
     "paused": {"queued", "failed", "cancelled"},
-    "awaiting_clarification": {"cancelled"},
+    "awaiting_clarification": {"queued", "rule_paused", "cancelled"},
     "incomplete": {"queued", "cancelled"},
     "manual_confirmation": {"queued", "cancelled"},
     "cancelled": {"queued"},

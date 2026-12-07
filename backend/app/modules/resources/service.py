@@ -369,6 +369,10 @@ def append_requirement_version(
         RequirementAttachment(requirement_version_id=version.id, document_version_id=attachment)
         for attachment in attachment_ids
     )
+    if version.version_no > 1:
+        from app.modules.governance.review_service import close_reviews_for_requirement
+
+        close_reviews_for_requirement(session, requirement_id, version.id)
     return version
 
 

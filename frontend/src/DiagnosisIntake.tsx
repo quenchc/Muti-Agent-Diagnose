@@ -3,7 +3,7 @@ import { useCallback, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ApiError, errorMessage, request, send } from './api';
 import {
-  changeDiagnosisState, diagnosisRoot, loadIntakes, loadOptions, startIntake,
+  changeDiagnosisState, clarifyRuleApplicability, diagnosisRoot, loadIntakes, loadOptions, startIntake,
 } from './diagnosis-api';
 import type { Audience, Card, Conflict, Intake, Item, Options, Period, Resolution, Task } from './diagnosis-api';
 import { canChangeDiagnosisState, diagnosisStateDetail, taskReasons, taskStates } from './diagnosis-lifecycle';
@@ -302,7 +302,7 @@ function PeriodEditor({ period, update }: { period: Period | null; update: (valu
   </div>;
 }
 
-type TaskOperation = LifecycleAction | 'reply' | 'followUp';
+type TaskOperation = LifecycleAction | 'reply' | 'ruleClarify' | 'followUp';
 
 function TaskPanel({ task, intake, accountId, onQuestion, onFollowUp }: {
   task: Task; intake: Intake; accountId: string; onQuestion: (id?: string) => void; onFollowUp: (id: string) => void;
@@ -310,6 +310,7 @@ function TaskPanel({ task, intake, accountId, onQuestion, onFollowUp }: {
   const path = `/diagnoses/${task.id}`;
   const stream = useDiagnosisProgress(accountId, task.id);
   const [reply, setReply] = useState('');
+  const [ruleReply, setRuleReply] = useState('');
   const [operation, setOperation] = useState<TaskOperation>();
   const activeOperation = useRef(false);
   const [error, setError] = useState('');
@@ -353,6 +354,16 @@ function TaskPanel({ task, intake, accountId, onQuestion, onFollowUp }: {
     });
   }
 
+  function respondRuleClarification() {
+    const text = ruleReply.trim();
+    if (!text) return;
+    return runOperation('ruleClarify', async () => {
+      const updated = await clarifyRuleApplicability(accountId, current.id, text);
+      setRuleReply('');
+      stream.applyTaskUpdate(updated);
+    });
+  }
+
   function followUp() {
     return runOperation('followUp', async () => {
       const draft = await send<Intake>(`${diagnosisRoot}/intakes/${intake.id}/follow-up`, {}, { accountId });
@@ -385,6 +396,43 @@ function TaskPanel({ task, intake, accountId, onQuestion, onFollowUp }: {
       <p>已确认需求版本 V{current.version_no}{current.data_batch_id ? ` · 数据批次 ${current.data_batch_id}` : ''}</p>
       <p>{intake.card.goal} · {intake.card.project_codes.join('、')}</p>
       {(reasonLabel || detail) && <p className="muted" role="status">{[reasonLabel, detail].filter(Boolean).join(' · ')}</p>}
+      {current.basis_pause && (
+        <Alert
+          type={current.basis_pause.kind === 'rule_hit' ? 'error' : 'warning'}
+          showIcon
+          title={current.basis_pause.title}
+          description={
+            <div>
+              {current.basis_pause.summary && <p>{current.basis_pause.summary}</p>}
+              {current.basis_pause.question && <p><strong>待核实问题：</strong>{current.basis_pause.question}</p>}
+              {current.basis_pause.last_unresolved_reply && (
+                <p className="muted">上一条回复“{current.basis_pause.last_unresolved_reply}”仍未明确操作方式，已保持暂停且未派发新步骤。</p>
+              )}
+              {current.basis_pause.in_flight_results && current.basis_pause.in_flight_results.length > 0 && (
+                <p className="muted">已记录 {current.basis_pause.in_flight_results.length} 条在途回执（未生成可供审核的报告）。</p>
+              )}
+              {current.basis_pause.kind === 'applicability_pending' && (
+                <Space.Compact style={{ width: '100%', marginTop: 8 }}>
+                  <Input
+                    aria-label="回复新规则适用性澄清"
+                    placeholder="请明确回复：只读汇总 或 复制明细"
+                    value={ruleReply}
+                    onChange={(event) => setRuleReply(event.target.value)}
+                  />
+                  <Button
+                    type="primary"
+                    loading={operation === 'ruleClarify'}
+                    disabled={busy || !ruleReply.trim()}
+                    onClick={() => void respondRuleClarification()}
+                  >
+                    提交适用性澄清
+                  </Button>
+                </Space.Compact>
+              )}
+            </div>
+          }
+        />
+      )}
       <Space wrap>
         {canChangeDiagnosisState(current.state, 'resume', reason) &&
           <Button type="primary" loading={operation === 'resume'} disabled={busy}

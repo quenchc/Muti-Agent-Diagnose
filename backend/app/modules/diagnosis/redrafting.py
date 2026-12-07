@@ -131,13 +131,17 @@ def read_report_rows(session, actor_id, report_id, version_no):
         lookup_sources = lookup_clause_links(
             session, actor_id, LookupReport.model_validate(lookup), scope.projects
         )
+    from app.modules.governance.impact import report_basis_impacts
+
+    basis_impacts = report_basis_impacts(session, report.id)
     return {
         **{
             key: report.sections[key]
-            for key in ("solution_fit", "targeted_lookup")
+            for key in ("solution_fit", "targeted_lookup", "governance", "source_resolutions")
             if key in report.sections
         },
         **({"lookup_sources": lookup_sources} if lookup is not None else {}),
+        "basis_impacts": basis_impacts,
         "report_id": report.report_id,
         "version_no": report.version_no,
         "requirement_version_no": version.version_no,

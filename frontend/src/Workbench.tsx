@@ -4,6 +4,8 @@ import { Brand, ServiceStatus } from './Auth';
 import type { Account } from './api';
 import { api } from './api';
 import { budgetApi } from './budget-api';
+import { governanceApi } from './governance-api';
+import { calendarApi } from './calendar-api';
 import { useResource } from './resources';
 import { accessNames, LoadFailure, Loading, PageHeading } from './ui';
 
@@ -19,10 +21,15 @@ const QuestionAnswering = lazy(() => import('./QuestionAnswering').then((module)
 const DiagnosisIntake = lazy(() => import('./DiagnosisIntake').then((module) => ({ default: module.DiagnosisIntake })));
 const ReportRedrafting = lazy(() => import('./ReportRedrafting').then((module) => ({ default: module.ReportRedrafting })));
 const BudgetManagement = lazy(() => import('./BudgetManagement').then((module) => ({ default: module.BudgetManagement })));
+const RiskReviewRulesPage = lazy(() => import('./RiskReviewRules').then((module) => ({ default: module.RiskReviewRulesPage })));
+const ReviewsPage = lazy(() => import('./Reviews').then((module) => ({ default: module.ReviewsPage })));
+const WorkCalendarPage = lazy(() => import('./WorkCalendar').then((module) => ({ default: module.WorkCalendarPage })));
 
-const views = { projects: '我的项目', qa: '通用问答', diagnosis: '正式诊断', reports: '诊断报告', assets: '资产预览', requirements: '需求卡', accounts: '账号管理', catalog: '项目管理', grants: '授权管理', quality: '质量规则', knowledge: '知识资料', sourceRules: '来源规则', budget: '预算管理' } as const;
+const views = { projects: '我的项目', qa: '通用问答', diagnosis: '正式诊断', reports: '诊断报告', reviews: '人工审核', assets: '资产预览', requirements: '需求卡', accounts: '账号管理', catalog: '项目管理', grants: '授权管理', quality: '质量规则', knowledge: '知识资料', sourceRules: '来源规则', governanceRules: '风险与审核规则', workCalendar: '工作日历', budget: '预算管理' } as const;
 type View = keyof typeof views;
 const noBudgetAccess = async () => null;
+const noGovernanceAccess = async () => null;
+const noCalendarAccess = async () => null;
 
 export function Workbench({ account, onLogout, loggingOut }: {
   account: Account;
@@ -36,6 +43,10 @@ export function Workbench({ account, onLogout, loggingOut }: {
   const isAdmin = account.roles.includes('admin');
   const { data: budgetAccess } = useResource(isAdmin ? budgetApi.access : noBudgetAccess, isAdmin ? 30_000 : undefined, true);
   const canAccessBudget = isAdmin && Boolean(budgetAccess?.manage_budget || budgetAccess?.raise_task_limit);
+  const { data: governanceAccess } = useResource(isAdmin ? governanceApi.access : noGovernanceAccess, isAdmin ? 30_000 : undefined, true);
+  const canAccessGovernance = isAdmin && Boolean(governanceAccess?.publish_risk_rules || governanceAccess?.publish_review_rules);
+  const { data: calendarAccess } = useResource(isAdmin ? calendarApi.access : noCalendarAccess, isAdmin ? 30_000 : undefined, true);
+  const canAccessCalendar = isAdmin && Boolean(calendarAccess?.manage_work_calendar);
 
   function openGrants(id: string) {
     setSelectedAccount(id);
@@ -59,8 +70,8 @@ export function Workbench({ account, onLogout, loggingOut }: {
     </header>
     <aside className="workbench-sidebar">
       <nav className="workbench-nav" aria-label="工作台导航">
-        {navItem('projects')}{navItem('qa')}{navItem('diagnosis')}{navItem('reports')}{navItem('assets')}{navItem('requirements')}
-        {isAdmin && <div className="admin-nav">{navItem('accounts')}{navItem('catalog')}{navItem('grants')}{navItem('quality')}{navItem('knowledge')}{navItem('sourceRules')}{canAccessBudget && navItem('budget')}</div>}
+        {navItem('projects')}{navItem('qa')}{navItem('diagnosis')}{navItem('reports')}{navItem('reviews')}{navItem('assets')}{navItem('requirements')}
+        {isAdmin && <div className="admin-nav">{navItem('accounts')}{navItem('catalog')}{navItem('grants')}{navItem('quality')}{navItem('knowledge')}{navItem('sourceRules')}{canAccessGovernance && navItem('governanceRules')}{canAccessCalendar && navItem('workCalendar')}{canAccessBudget && navItem('budget')}</div>}
       </nav>
       <ServiceStatus />
     </aside>
@@ -76,8 +87,10 @@ export function Workbench({ account, onLogout, loggingOut }: {
         }} /> : view === 'reports' ? <ReportRedrafting accountId={account.id} onDraft={(id) => {
           setSelectedIntake(id);
           setView('diagnosis');
-        }} /> : view === 'assets' ? <AssetPreviewPage showRowReferences={isAdmin} /> : view === 'requirements' ? <BatchCards accountId={account.id} /> : view === 'projects' || !isAdmin ? <ProjectDashboard /> : view === 'budget' ?
-          canAccessBudget && budgetAccess ? <BudgetManagement accountId={account.id} access={budgetAccess} /> : <ProjectDashboard /> : view === 'accounts' ?
+        }} /> : view === 'reviews' ? <ReviewsPage account={account} /> : view === 'assets' ? <AssetPreviewPage showRowReferences={isAdmin} /> : view === 'requirements' ? <BatchCards accountId={account.id} /> : view === 'projects' || !isAdmin ? <ProjectDashboard /> : view === 'budget' ?
+          canAccessBudget && budgetAccess ? <BudgetManagement accountId={account.id} access={budgetAccess} /> : <ProjectDashboard /> : view === 'governanceRules' ?
+          canAccessGovernance && governanceAccess ? <RiskReviewRulesPage accountId={account.id} access={governanceAccess} /> : <ProjectDashboard /> : view === 'workCalendar' ?
+          canAccessCalendar ? <WorkCalendarPage accountId={account.id} /> : <ProjectDashboard /> : view === 'accounts' ?
           <AccountsPage account={account} onOpenGrants={openGrants} /> : view === 'catalog' ? <ProjectsPage accountId={account.id} /> : view === 'quality' ? <QualityRulesPage accountId={account.id} /> : view === 'knowledge' ? <KnowledgePage accountId={account.id} /> : view === 'sourceRules' ? <SourceRulesPage accountId={account.id} /> :
           <GrantsPage account={account} selectedAccount={selectedAccount} onSelectAccount={setSelectedAccount} />}
       </Suspense>

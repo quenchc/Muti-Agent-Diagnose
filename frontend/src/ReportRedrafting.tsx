@@ -3,6 +3,8 @@ import { useCallback, useState } from 'react';
 import { errorMessage, request, send } from './api';
 import { diagnosisRoot } from './diagnosis-api';
 import type { Audience, Intake } from './diagnosis-api';
+import type { GovernanceEvaluation } from './governance-api';
+import { GovernanceSummary } from './GovernanceSummary';
 import { useResource } from './resources';
 import { SolutionFitMatrix } from './SolutionFitMatrix';
 import type { FitScope, SolutionFit } from './solution-fit';
@@ -11,12 +13,56 @@ import { LoadFailure, Loading, PageHeading } from './ui';
 type ReportVersion = {
   report_id: string; version_no: number; requirement_version_no: number; created_at: string; goal: string;
 };
+type SourceResolution = {
+  topic: string;
+  fact_key: string;
+  project_code: string;
+  state: 'confirmed' | 'conflict' | 'needs_verification' | 'no_result';
+  reason: string;
+  verification_target: string | null;
+  unverified_claim?: {
+    status_label: string;
+    statement: string;
+    presentation: string;
+    document_version: number | null;
+    filename: string | null;
+    location: { region_id?: string; start?: number; end?: number; excerpt?: string; read_url?: string };
+    applicable_scope: { project_code: string; system_code?: string | null; valid_from: string; valid_until?: string | null };
+    verification_basis: string;
+    verifier: string | null;
+    verifier_label: string;
+    guardrails: string;
+  } | null;
+  rule_versions: (string | { id: string; topic: string; version_no: number; reason: string; published_at?: string | null })[];
+  adopted: { id: string; source_kind: string; value: string; citation: { filename?: string; version_no?: number; region_id?: string; read_url?: string } }[];
+};
+type BasisImpactEntry = {
+  id: string;
+  source_kind: 'governance_rule' | 'clause_mapping';
+  rule_code: string | null;
+  rule_version: number | null;
+  mapping_revision_no: number | null;
+  verdict: 'hit' | 'needs_verification' | 'excluded' | 'needs_rediagnosis' | 'needs_check' | 'preserved';
+  summary: string;
+  created_at: string;
+};
+type BasisImpacts = {
+  needs_rediagnosis: boolean;
+  needs_check: boolean;
+  original_review_status: string | null;
+  original_review_closed_at: string | null;
+  current: BasisImpactEntry[];
+  history: BasisImpactEntry[];
+};
 type ReportRows = {
   report_id: string; version_no: number; requirement_version_no: number; summary: string | null;
   rows: { row: Audience; finding: string | null; can_redraft: boolean }[];
   solution_fit?: SolutionFit;
   targeted_lookup?: TargetedLookup;
   lookup_sources?: LookupSources;
+  governance?: GovernanceEvaluation;
+  source_resolutions?: SourceResolution[];
+  basis_impacts?: BasisImpacts;
 };
 type LookupGap = { label: string; number: string | null; scope: FitScope | null; candidate: string | null;
   expert: 'solutions' | 'compliance' | 'assets' };
@@ -107,8 +153,55 @@ export function ReportVersionPanel({ path, accountId, onDraft }: { path: string;
 
   if (resource.error) return <LoadFailure error={resource.error} onRetry={resource.refresh} />;
   if (!resource.data) return <Loading />;
-  const { version_no, requirement_version_no, summary, rows, targeted_lookup, lookup_sources, solution_fit } = resource.data;
+  const {
+    version_no, requirement_version_no, summary, rows, targeted_lookup, lookup_sources,
+    solution_fit, governance, source_resolutions, basis_impacts,
+  } = resource.data;
+  const reviewStatusMap: Record<string, string> = {
+    approved: '当时审核通过',
+    rejected: '当时审核驳回',
+    in_review: '审核中',
+    paused: '审核已暂停',
+    withdrawn: '审核已撤回',
+    closed: '审核已关闭',
+    returned: '已退回补充',
+    pending_assignment: '待分配审核人',
+  };
   return <>
+    {basis_impacts && (basis_impacts.needs_rediagnosis || basis_impacts.needs_check) && (
+      <Alert
+        type={basis_impacts.needs_rediagnosis ? 'error' : 'warning'}
+        showIcon
+        title={
+          <Space wrap>
+            {basis_impacts.original_review_status && (
+              <Tag color={basis_impacts.original_review_status === 'approved' ? 'success' : 'default'}>
+                原审核状态：{reviewStatusMap[basis_impacts.original_review_status] ?? basis_impacts.original_review_status}
+              </Tag>
+            )}
+            <Tag color={basis_impacts.needs_rediagnosis ? 'error' : 'warning'}>
+              {basis_impacts.needs_rediagnosis ? '现需重新诊断' : '依据变化待核查'}
+            </Tag>
+          </Space>
+        }
+        description={
+          <ul>
+            {basis_impacts.current
+              .filter((item) => item.verdict !== 'excluded' && item.verdict !== 'preserved')
+              .map((item) => (
+                <li key={item.id}>
+                  {item.source_kind === 'governance_rule' && item.rule_code
+                    ? `规则 ${item.rule_code} v${item.rule_version}`
+                    : item.mapping_revision_no
+                      ? `条款对照修订 v${item.mapping_revision_no}`
+                      : '依据变化'}
+                  ：{item.summary}
+                </li>
+              ))}
+          </ul>
+        }
+      />
+    )}
     <section className="surface batch-card redraft-report" aria-label="报告查看人群">
       <div className="intake-actions">
         <h2>报告 V{version_no}</h2><Tag>原需求 V{requirement_version_no}</Tag>
@@ -123,6 +216,8 @@ export function ReportVersionPanel({ path, accountId, onDraft }: { path: string;
         </div>)}
       {error && <Alert type="error" showIcon title={error} />}
     </section>
+    {governance && <GovernanceSummary governance={governance} />}
+    {source_resolutions && source_resolutions.length > 0 && <SourceResolutionsPanel resolutions={source_resolutions} />}
     {targeted_lookup && <LookupHistory lookup={targeted_lookup} sources={lookup_sources ?? {}} />}
     {solution_fit && <SolutionFitMatrix fit={solution_fit} version={version_no} recheck={async () => {
       await request<ReportRows>(`${path}/audiences`);
@@ -223,5 +318,65 @@ function DraftPreview({ value, busy, onApply, onClose, onDraft }: {
       <Button disabled={busy} onClick={onDraft}>{status === 'conflict' ? '手工编辑最新版草稿' : '打开需求草稿'}</Button>
       <Button disabled={busy} onClick={onClose}>关闭预览</Button>
     </Space>
+  </section>;
+}
+
+const sourceStates = {
+  confirmed: '已按来源规则采用',
+  conflict: '来源冲突待核实',
+  needs_verification: '待核实',
+  no_result: '无可用来源',
+} as const;
+
+function SourceResolutionsPanel({ resolutions }: { resolutions: SourceResolution[] }) {
+  return <section className="surface batch-card" aria-label="来源依据与待核实事项">
+    <h3>来源规则采用与待核实依据</h3>
+    <ul className="fit-citations">
+      {resolutions.map((item, idx) => (
+        <li key={`${item.project_code}-${item.topic}-${item.fact_key}-${idx}`}>
+          <strong>{`${item.project_code} · ${item.topic} / ${item.fact_key}`}</strong>
+          <Tag color={item.state === 'confirmed' ? 'success' : 'warning'}>{sourceStates[item.state]}</Tag>
+          {item.unverified_claim ? (
+            <div>
+              <Tag color="warning">{item.unverified_claim.status_label}</Tag>
+              <span>{item.unverified_claim.presentation}</span>
+              <div className="muted">
+                来源版本：{item.unverified_claim.filename ?? '已发布资料'} v{item.unverified_claim.document_version ?? 1}
+                {item.unverified_claim.location.region_id && ` · ${item.unverified_claim.location.region_id}`}
+                {item.unverified_claim.location.read_url && (
+                  <> · <a href={item.unverified_claim.location.read_url} target="_blank" rel="noreferrer">查看原文定位</a></>
+                )}
+              </div>
+              <div className="muted">
+                适用范围：{item.unverified_claim.applicable_scope.project_code}（{item.unverified_claim.applicable_scope.valid_from} 至 {item.unverified_claim.applicable_scope.valid_until ?? '长期'}）
+              </div>
+              <div className="muted">
+                核实要求：{item.unverified_claim.verification_basis} · 核实人：{item.unverified_claim.verifier_label}
+              </div>
+              <div className="muted">{item.unverified_claim.guardrails}</div>
+            </div>
+          ) : (
+            <div>
+              <div>{item.reason}</div>
+              {item.adopted.map((entry) => (
+                <div key={entry.id}>
+                  采用依据：{entry.value}
+                  {entry.citation.read_url && (
+                    <> · <a href={entry.citation.read_url} target="_blank" rel="noreferrer">
+                      {entry.citation.filename ?? '查看原文'} v{entry.citation.version_no ?? 1}
+                    </a></>
+                  )}
+                </div>
+              ))}
+              {item.rule_versions.length > 0 && (
+                <div className="muted">
+                  绑定规则版本：{item.rule_versions.map((rv) => typeof rv === 'string' ? rv : `${rv.topic} v${rv.version_no}`).join('、')}
+                </div>
+              )}
+            </div>
+          )}
+        </li>
+      ))}
+    </ul>
   </section>;
 }

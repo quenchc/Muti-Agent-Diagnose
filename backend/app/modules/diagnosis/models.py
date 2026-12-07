@@ -51,6 +51,7 @@ class DiagnosisTask(Base):
     execution_report_version_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("report_version.id")
     )
+    basis_pause: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
 
 
 class DiagnosisCall(Base):

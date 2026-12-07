@@ -26,6 +26,7 @@ export const taskReasons: Record<string, string> = {
   unknown_receipt: '已发出的调用状态不明，待对账',
   version_changed: '需求版本已更新',
   rule_changed: '适用规则已变化',
+  rule_applicability_pending: '新规则是否适用待核实',
 };
 
 const allowedActions = {
@@ -35,7 +36,7 @@ const allowedActions = {
 export type LifecycleAction = keyof typeof allowedActions;
 
 function needsNewDiagnosis(reason?: string | null) {
-  return reason === 'rule_changed' || reason === 'version_changed';
+  return reason === 'rule_changed' || reason === 'version_changed' || reason === 'rule_applicability_pending';
 }
 
 export function canChangeDiagnosisState(state: string, action: LifecycleAction, reason?: string | null) {
@@ -50,6 +51,9 @@ const stateDetails: Record<string, string> = {
 
 export function diagnosisStateDetail(state: string, reason?: string | null) {
   if (reason === 'version_changed') return '请使用需求的最新版本提交诊断。';
+  if (reason === 'rule_applicability_pending') {
+    return '请先回复澄清问题，确认新规则是否适用；明确适用性前不会派发新步骤。';
+  }
   if (state === 'rule_paused' || reason === 'rule_changed') {
     return '请基于已确认需求起草新版，再提交诊断。';
   }

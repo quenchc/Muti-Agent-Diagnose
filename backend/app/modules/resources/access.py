@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, tuple_
 from sqlalchemy.orm import Session
 
 from app.modules.assets.batch_store import read_manifest
@@ -170,6 +170,71 @@ def attached_versions(session: Session, requirement_version_id: UUID) -> list[UU
     )
 
 
+def _collect_section_clause_keys(node, keys: set[tuple[UUID, str]]) -> None:
+    if isinstance(node, dict):
+        vid = node.get("version_id")
+        rid = node.get("region_id")
+        if vid is not None and isinstance(rid, str) and rid:
+            try:
+                keys.add((UUID(str(vid)), rid))
+            except ValueError:
+                pass
+        loc = node.get("location")
+        if vid is not None and isinstance(loc, dict):
+            loc_rid = loc.get("region_id")
+            if isinstance(loc_rid, str) and loc_rid:
+                try:
+                    keys.add((UUID(str(vid)), loc_rid))
+                except ValueError:
+                    pass
+        for value in node.values():
+            _collect_section_clause_keys(value, keys)
+    elif isinstance(node, list):
+        for item in node:
+            _collect_section_clause_keys(item, keys)
+
+
+def _require_section_evidence_access(
+    session: Session, account_id: UUID, sections: dict, projects: Collection[str]
+) -> None:
+    keys: set[tuple[UUID, str]] = set()
+    for section_name in ("source_resolutions", "governance"):
+        if section_name in sections:
+            _collect_section_clause_keys(sections[section_name], keys)
+    if not keys:
+        return
+    version_ids = {vid for vid, _ in keys}
+    docs = {
+        doc.id: doc
+        for doc in session.scalars(
+            select(DocumentVersion).where(DocumentVersion.id.in_(version_ids))
+        )
+    }
+    knowledge_keys: set[tuple[UUID, str]] = set()
+    for vid, rid in keys:
+        doc = docs.get(vid)
+        if doc is None:
+            raise not_found()
+        if doc.visibility == KNOWLEDGE_VISIBILITY:
+            knowledge_keys.add((vid, rid))
+        elif not source_readable(session, account_id, doc):
+            raise not_found()
+    if knowledge_keys:
+        from app.modules.knowledge.service import published_scope
+
+        clause_scope = published_scope(account_id, current=False).subquery()
+        visible = set(
+            session.execute(
+                select(clause_scope.c.version_id, clause_scope.c.id).where(
+                    clause_scope.c.project_code.in_(projects),
+                    tuple_(clause_scope.c.version_id, clause_scope.c.id).in_(knowledge_keys),
+                )
+            ).all()
+        )
+        if visible != knowledge_keys:
+            raise not_found()
+
+
 def require_read(session: Session, account_id: UUID, scope: VersionScope) -> Version:
     if not _base_read_allowed(session, account_id, scope):
         raise not_found()
@@ -196,6 +261,7 @@ def require_read(session: Session, account_id: UUID, scope: VersionScope) -> Ver
                 scope.projects,
                 batch_id=requirement.data_batch_id,
             )
+        _require_section_evidence_access(session, account_id, version.sections, scope.projects)
         if requirement.data_batch_id:
             batch = read_manifest(session, account_id, scope.projects, requirement.data_batch_id)
             require_batch_fields(session, account_id, batch, version.data_batch_fields)

@@ -27,10 +27,25 @@ export type Conflict = { field: keyof Card; quote: string; kind?: 'production_sc
 export type Resolution = 'keep' | 'replace' | 'audience_only' | 'include_projects';
 type Batch = { batch_id: string; title: string; kind: 'ordinary' | 'anomaly'; business_as_of: string };
 export type Clarification = { id: string; text: string; reply: string | null };
+export type BasisPause = {
+  kind: 'rule_hit' | 'applicability_pending';
+  title: string;
+  rule_id?: string;
+  rule_code?: string;
+  rule_version?: number;
+  matched_fields?: string[];
+  missing_fields?: string[];
+  question?: string | null;
+  summary?: string;
+  paused_at?: string;
+  last_unresolved_reply?: string;
+  in_flight_results?: { step: string; is_summary: boolean; received_at: string; report_blocked?: boolean }[];
+};
 export type Task = {
   id: string; requirement_id: string; requirement_version_id: string; version_no: number; state: string;
   data_batch_id: string | null; clarification: Clarification | null; clarifications: Clarification[];
   reason?: string | null;
+  basis_pause?: BasisPause | null;
 };
 export type Intake = {
   id: string; revision: number; base_version_no: number | null; qa_session_id: string | null;
@@ -49,6 +64,9 @@ export function startIntake(accountId: string, text: string, qaSessionId?: strin
 }
 export function changeDiagnosisState(accountId: string, taskId: string, action: LifecycleAction) {
   return send<Task>(`/diagnoses/${encodeURIComponent(taskId)}/${action}`, {}, { accountId });
+}
+export function clarifyRuleApplicability(accountId: string, taskId: string, reply: string) {
+  return send<Task>(`/diagnoses/${encodeURIComponent(taskId)}/clarify-rule`, { reply }, { accountId });
 }
 export function uploadMaterial(accountId: string, project: string, file: File) {
   return request<Material>(`/documents?${new URLSearchParams({ project_code: project, filename: file.name })}`, {

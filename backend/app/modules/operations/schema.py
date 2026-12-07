@@ -103,6 +103,14 @@ EXECUTION_REVISION = "0017_diagnosis_execution"
 EXECUTION_TABLES = {"diagnosis_call", "diagnosis_checkpoint", "diagnosis_checkpoint_write"}
 BUDGET_REVISION = "0018_model_budget"
 BUDGET_TABLES = {"model_budget_month", "diagnosis_budget_limit"}
+GOVERNANCE_REVISION = "0019_risk_review_rules"
+GOVERNANCE_TABLES = {"governance_rule", "governance_rule_trial"}
+REVIEW_WORKFLOW_REVISION = "0020_review_workflow"
+REVIEW_WORKFLOW_TABLES = {"review_item_entry"}
+CALENDAR_REVISION = "0021_work_calendar"
+CALENDAR_TABLES = {"work_calendar_config", "work_calendar_exception"}
+IMPACT_REVISION = "0022_basis_change_screening"
+IMPACT_TABLES = {"clause_mapping_revision", "basis_impact_record", "review_pause_reason"}
 
 
 @dataclass(frozen=True)
@@ -184,6 +192,14 @@ def database_version(connection: Connection, scripts: ScriptDirectory) -> Schema
             required_tables = required_tables | EXECUTION_TABLES
         if BUDGET_REVISION in supported:
             required_tables = required_tables | BUDGET_TABLES
+        if GOVERNANCE_REVISION in supported:
+            required_tables = required_tables | GOVERNANCE_TABLES
+        if REVIEW_WORKFLOW_REVISION in supported:
+            required_tables = required_tables | REVIEW_WORKFLOW_TABLES
+        if CALENDAR_REVISION in supported:
+            required_tables = required_tables | CALENDAR_TABLES
+        if IMPACT_REVISION in supported:
+            required_tables = required_tables | IMPACT_TABLES
         if not required_tables.issubset(inspector.get_table_names(schema)):
             return SchemaStatus("missing_tables", current, target)
         has_vector = connection.exec_driver_sql(

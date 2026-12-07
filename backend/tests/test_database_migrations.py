@@ -25,7 +25,7 @@ RESOURCES = "0003_resources"
 ASSETS = "0004_assets"
 DELIVERY = "0005_delivery_stats"
 PREVIEW = "0006_asset_preview"
-HEAD = "0018_model_budget"
+HEAD = "0022_basis_change_screening"
 HISTORY_HEAD = "0010_history_backfill"
 LEGACY = (Path(__file__).resolve().parents[2] / "deploy/postgres/002-model-ledger.sql").read_text(
     encoding="utf-8"
@@ -181,6 +181,8 @@ def test_empty_database_upgrades_only_on_command(database):
             ("asset_template_version",),
             ("audit_log",),
             ("auth_session",),
+            ("basis_impact_record",),
+            ("clause_mapping_revision",),
             ("data_batch",),
             ("data_batch_asset",),
             ("data_batch_check",),
@@ -202,6 +204,8 @@ def test_empty_database_upgrades_only_on_command(database):
             ("document_version",),
             ("field_grant",),
             ("file_blob",),
+            ("governance_rule",),
+            ("governance_rule_trial",),
             ("knowledge_chunk",),
             ("knowledge_document",),
             ("knowledge_index",),
@@ -234,11 +238,15 @@ def test_empty_database_upgrades_only_on_command(database):
             ("requirement_draft",),
             ("requirement_version",),
             ("review_item",),
+            ("review_item_entry",),
             ("review_material",),
             ("review_opinion",),
+            ("review_pause_reason",),
             ("review_task",),
             ("role_grant",),
             ("version_share",),
+            ("work_calendar_config",),
+            ("work_calendar_exception",),
         ]
         assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == (HEAD,)
         assert connection.execute(
@@ -861,3 +869,21 @@ def test_orm_session_commits_successful_work_and_rolls_back_failed_work(database
             raise RuntimeError("reject operation")
     with session_scope() as session:
         assert session.get(ProjectGrant, ("operator", "P1")) is not None
+
+
+def test_governance_rules_migration_from_m06_head(database):
+    install_revision("0018_model_budget")
+    upgrade()
+    with database() as connection:
+        tables = {row[0] for row in current_tables(connection)}
+        assert {
+            "governance_rule",
+            "governance_rule_trial",
+            "review_item_entry",
+            "work_calendar_config",
+            "work_calendar_exception",
+            "clause_mapping_revision",
+            "basis_impact_record",
+            "review_pause_reason",
+        } <= tables
+        assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == (HEAD,)

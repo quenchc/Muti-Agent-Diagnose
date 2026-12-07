@@ -22,7 +22,11 @@ from app.modules.identity.errors import IdentityError, not_found
 from app.modules.knowledge.index_models import KnowledgeChunk, KnowledgeIndex, KnowledgeTerm
 from app.modules.knowledge.service import published_scope
 from app.modules.knowledge.source_models import SourceRule, SourceStatement
-from app.modules.knowledge.source_selection import active_rules, statement_scope
+from app.modules.knowledge.source_selection import (
+    active_rules,
+    project_attributes,
+    statement_scope,
+)
 from app.modules.resources.models import RequirementVersion
 
 TOOL_BACKOFF = (2, 8)
@@ -36,6 +40,7 @@ def _fingerprint(value) -> str:
 
 def _knowledge_inputs(session, actor, projects):
     day = session.scalar(select(cast(func.timezone("Asia/Shanghai", func.now()), Date)))
+    meta_by_project = project_attributes(session, projects)
     rules = list(session.scalars(select(SourceRule).where(SourceRule.published_at.is_not(None))))
     topics = ("access", "capability", "field")
     active = {
@@ -45,7 +50,10 @@ def _knowledge_inputs(session, actor, projects):
                 sorted(
                     str(rule.id)
                     for rule in active_rules(
-                        [rule for rule in rules if rule.topic == topic], project, day.isoformat()
+                        [rule for rule in rules if rule.topic == topic],
+                        project,
+                        day.isoformat(),
+                        project_meta=meta_by_project.get(project),
                     )
                 ),
             )

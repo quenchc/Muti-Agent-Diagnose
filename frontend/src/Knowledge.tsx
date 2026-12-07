@@ -1,6 +1,7 @@
-import { Alert, Button, Checkbox, Empty, Input, Select, Tag } from 'antd';
+import { Alert, Button, Checkbox, Empty, Input, Select, Tabs, Tag } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, errorMessage, request, send } from './api';
+import { ClauseMappingWorkbench } from './ClauseMappingWorkbench';
 import { useResource } from './resources';
 import { LoadFailure, Loading, PageHeading } from './ui';
 
@@ -66,6 +67,7 @@ function ProjectKnowledge({ project, accountId, writable }: { project: string; a
   const [system, setSystem] = useState('');
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState('');
+  const [mode, setMode] = useState<'review' | 'mapping'>('review');
 
   async function upload() {
     setError('');
@@ -90,36 +92,54 @@ function ProjectKnowledge({ project, accountId, writable }: { project: string; a
   if (versions.error) return <LoadFailure error={versions.error} onRetry={versions.refresh} />;
   const documents = [...new Map(versions.data?.map((version) => [version.document_id, version]) ?? []).values()];
   return <>
-    {writable && <section className="surface knowledge-panel">
-      <h2>导入资料</h2>
-      <div className="knowledge-controls">
-        <label htmlFor="knowledge-append">追加到已有资料（可选）
-          <Select id="knowledge-append" allowClear value={replacement} onChange={setReplacement} disabled={uploading}
-            placeholder="新建资料" options={documents.map((version) => ({ value: version.document_id, label: version.filename }))} />
-        </label>
-        <label htmlFor="knowledge-system">适用系统编号（可选）
-          <Input id="knowledge-system" value={system} maxLength={80} onChange={(event) => setSystem(event.target.value)}
-            placeholder="例如 project-system" disabled={uploading} />
-        </label>
-        <label htmlFor="knowledge-files">选择文件
-          <input id="knowledge-files" ref={input} type="file" disabled={uploading} multiple={!replacement}
-            accept=".pdf,.png,.jpg,.jpeg,.docx,.md,.txt,.xlsx,.csv" onChange={(event) => setFiles(Array.from(event.target.files ?? []))} />
-        </label>
-        <Button type="primary" loading={uploading} disabled={!files.length || !!replacement && files.length !== 1} onClick={() => void upload()}>导入并排队</Button>
-      </div>
-      <p className="muted">每批最多 50 件，单件最多 50 MiB，合计最多 500 MiB。PDF 单件最多 300 页。</p>
-      {error && <Alert type="error" showIcon title={error} />}
-    </section>}
-    <section className="surface knowledge-panel">
-      <label htmlFor="knowledge-version">资料版本
-        <Select id="knowledge-version" showSearch value={selected} onChange={setSelected}
-          placeholder="选择资料版本" loading={!versions.data} options={versions.data?.map((version) => ({
-            value: version.id, label: `${version.filename} · v${version.version_no} · ${parseLabels[version.parse_state]}`,
-          }))} />
-      </label>
-      {versions.data?.length === 0 && <Empty description="此项目暂无知识资料" image={Empty.PRESENTED_IMAGE_SIMPLE} />}
-    </section>
-    {selected && <ReviewVersion key={selected} id={selected} accountId={accountId} writable={writable} onChange={versions.refresh} />}
+    <Tabs
+      activeKey={mode}
+      onChange={(key) => setMode(key as 'review' | 'mapping')}
+      items={[
+        { key: 'review', label: '导入与条款发布' },
+        { key: 'mapping', label: '换版对照工作台' },
+      ]}
+    />
+    {mode === 'mapping' ? (
+      <ClauseMappingWorkbench
+        versions={versions.data ?? []}
+        accountId={accountId}
+        writable={writable}
+      />
+    ) : (
+      <>
+        {writable && <section className="surface knowledge-panel">
+          <h2>导入资料</h2>
+          <div className="knowledge-controls">
+            <label htmlFor="knowledge-append">追加到已有资料（可选）
+              <Select id="knowledge-append" allowClear value={replacement} onChange={setReplacement} disabled={uploading}
+                placeholder="新建资料" options={documents.map((version) => ({ value: version.document_id, label: version.filename }))} />
+            </label>
+            <label htmlFor="knowledge-system">适用系统编号（可选）
+              <Input id="knowledge-system" value={system} maxLength={80} onChange={(event) => setSystem(event.target.value)}
+                placeholder="例如 project-system" disabled={uploading} />
+            </label>
+            <label htmlFor="knowledge-files">选择文件
+              <input id="knowledge-files" ref={input} type="file" disabled={uploading} multiple={!replacement}
+                accept=".pdf,.png,.jpg,.jpeg,.docx,.md,.txt,.xlsx,.csv" onChange={(event) => setFiles(Array.from(event.target.files ?? []))} />
+            </label>
+            <Button type="primary" loading={uploading} disabled={!files.length || !!replacement && files.length !== 1} onClick={() => void upload()}>导入并排队</Button>
+          </div>
+          <p className="muted">每批最多 50 件，单件最多 50 MiB，合计最多 500 MiB。PDF 单件最多 300 页。</p>
+          {error && <Alert type="error" showIcon title={error} />}
+        </section>}
+        <section className="surface knowledge-panel">
+          <label htmlFor="knowledge-version">资料版本
+            <Select id="knowledge-version" showSearch value={selected} onChange={setSelected}
+              placeholder="选择资料版本" loading={!versions.data} options={versions.data?.map((version) => ({
+                value: version.id, label: `${version.filename} · v${version.version_no} · ${parseLabels[version.parse_state]}`,
+              }))} />
+          </label>
+          {versions.data?.length === 0 && <Empty description="此项目暂无知识资料" image={Empty.PRESENTED_IMAGE_SIMPLE} />}
+        </section>
+        {selected && <ReviewVersion key={selected} id={selected} accountId={accountId} writable={writable} onChange={versions.refresh} />}
+      </>
+    )}
   </>;
 }
 
