@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 from uuid import UUID
 
+from psycopg import Error as DatabaseError
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.database import session_scope
@@ -16,6 +17,7 @@ from app.modules.assets.batch_store import (
 )
 from app.modules.identity.audit import record
 from app.modules.identity.errors import IdentityError
+from app.modules.operations.maintenance import MaintenanceError, require_writer
 
 
 def main() -> None:
@@ -39,7 +41,7 @@ def main() -> None:
     if not 0 < len(reason) <= 1000:
         parser.error("a reason of 1 to 1,000 characters is required")
     try:
-        with session_scope() as session:
+        with require_writer("local:data-batch"), session_scope() as session:
             if args.command == "publish":
                 manifest = BatchPublication.model_validate_json(args.manifest.read_bytes())
                 publish_batch(session, manifest)
@@ -64,7 +66,9 @@ def main() -> None:
                 reason,
                 after=after,
             )
-    except (OSError, ValueError, SQLAlchemyError, IdentityError) as exc:
+    except DatabaseError:
+        parser.exit(1, "Data batch: database connection failed\n")
+    except (OSError, ValueError, SQLAlchemyError, IdentityError, MaintenanceError) as exc:
         parser.exit(1, f"Data batch: {exc}\n")
     print(subject)
 

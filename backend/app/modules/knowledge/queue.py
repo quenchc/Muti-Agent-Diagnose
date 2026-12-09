@@ -11,6 +11,7 @@ from app.database import get_engine, session_scope
 from app.modules.knowledge.formats import VISUAL_TYPES, ParseRejected, inspect_payload
 from app.modules.knowledge.models import KnowledgeRegion, KnowledgeVersion
 from app.modules.knowledge.structure import build_regions
+from app.modules.operations.recovery_state import model_available
 from app.modules.operations.schema import LOCK_KEY
 from app.modules.resources.models import DocumentVersion
 from app.modules.resources.service import read_blob
@@ -26,6 +27,8 @@ class ParserUnavailable(RuntimeError):
 
 
 def _parse_visual(version, payload):
+    if not model_available("visual_parse"):
+        raise ParserUnavailable("恢复后的 Docling 和 RapidOCR 权重须先通过校验")
     base_url = os.environ.get("CXO_MODEL_SERVICE_URL", "http://model-svc:8001")
     with httpx2.Client(timeout=httpx2.Timeout(1800, connect=5), trust_env=False) as client:
         response = client.post(

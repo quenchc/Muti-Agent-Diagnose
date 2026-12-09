@@ -25,7 +25,7 @@ RESOURCES = "0003_resources"
 ASSETS = "0004_assets"
 DELIVERY = "0005_delivery_stats"
 PREVIEW = "0006_asset_preview"
-HEAD = "0023_report_pdf_cache"
+HEAD = "0025_eval_retention"
 HISTORY_HEAD = "0010_history_backfill"
 LEGACY = (Path(__file__).resolve().parents[2] / "deploy/postgres/002-model-ledger.sql").read_text(
     encoding="utf-8"
@@ -202,6 +202,11 @@ def test_empty_database_upgrades_only_on_command(database):
             ("diagnosis_task",),
             ("document",),
             ("document_version",),
+            ("evaluation_batch",),
+            ("evaluation_batch_case",),
+            ("evaluation_case_detail",),
+            ("evaluation_retention_preview",),
+            ("evaluation_version_reference",),
             ("field_grant",),
             ("file_blob",),
             ("governance_rule",),
@@ -238,6 +243,9 @@ def test_empty_database_upgrades_only_on_command(database):
             ("requirement_attachment",),
             ("requirement_draft",),
             ("requirement_version",),
+            ("retention_blob_gc",),
+            ("retention_diagnosis_gap",),
+            ("retention_version_watermark",),
             ("review_item",),
             ("review_item_entry",),
             ("review_material",),

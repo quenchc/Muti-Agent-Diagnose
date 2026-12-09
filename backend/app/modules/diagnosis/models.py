@@ -5,7 +5,7 @@ from sqlalchemy import BigInteger, DateTime, ForeignKey, Text, Uuid, func
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.database import Base
+from app.database import Base, CleanupMarked
 
 
 class Intake(Base):
@@ -28,7 +28,7 @@ class Intake(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-class DiagnosisTask(Base):
+class DiagnosisTask(CleanupMarked, Base):
     __tablename__ = "diagnosis_task"
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)

@@ -83,6 +83,16 @@ export function send<T>(path: string, body: object, options: { accountId?: strin
 }
 
 export const api = {
+  maintenanceStatus: (signal: AbortSignal) =>
+    request<{
+      state: 'normal' | 'draining' | 'backup' | 'retired';
+      recovery?: {
+        access: 'pending' | 'reviewed';
+        billing: 'pending' | 'reviewed';
+        reconfigure_external_credentials: boolean;
+        unavailable_features: string[];
+      };
+    }>('/maintenance/status', { signal }),
   me: (signal: AbortSignal) => request<Account>('/auth/me', { signal }),
   login: (username: string, password: string) => send<Account>('/auth/login', { username, password }),
   changePassword: (accountId: string, current_password: string, new_password: string) =>

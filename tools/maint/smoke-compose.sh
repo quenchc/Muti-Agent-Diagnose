@@ -9,10 +9,11 @@ digest=$(printf '%s' "$token" | sha256sum | cut -d ' ' -f1)
 project=cxo-smoke-$token
 failed_upgrade=$project-failed-upgrade
 export CXO_DATA_DIR=$scratch/data CXO_BACKUP_DIR=$scratch/backups
+export CXO_TECH_LOG_DIR=$scratch/technical-logs
 export CXO_API_PORT=0 CXO_BACKEND_IMAGE=$project:local
 export POSTGRES_PASSWORD
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
-mkdir -- "$CXO_DATA_DIR" "$CXO_BACKUP_DIR"
+mkdir -- "$CXO_DATA_DIR" "$CXO_BACKUP_DIR" "$CXO_TECH_LOG_DIR"
 
 compose() { bash "$maint_dir/compose.sh" -p "$project" "$@"; }
 cleanup() {
@@ -20,16 +21,21 @@ cleanup() {
   if (( status != 0 )); then
     compose ps -a || true
     compose logs --tail=30 || true
+    if [[ -f $CXO_TECH_LOG_DIR/technical-logs.sqlite3 ]]; then
+      compose run --no-deps --rm --entrypoint python api -c \
+        'import os, sqlite3; from pathlib import Path; p = Path(os.environ["CXO_TECH_LOG_PATH"]); db = sqlite3.connect(p / "technical-logs.sqlite3"); print("\n".join(row[0] for row in db.execute("SELECT fields FROM events ORDER BY id DESC LIMIT 30")))' || true
+    fi
   fi
   docker rm "$failed_upgrade" >/dev/null 2>&1 || true
   compose down --volumes || { if (( status == 0 )); then status=1; fi; }
   docker image rm "$CXO_BACKEND_IMAGE" >/dev/null 2>&1 || true
+  rm -f -- "$CXO_TECH_LOG_DIR/technical-logs.sqlite3"{,-journal,-wal,-shm}
   rm -f -- "$CXO_DATA_DIR/probe.txt"
   if [[ -d $CXO_DATA_DIR/blobs ]]; then
     rm -f -- "$CXO_DATA_DIR/blobs/$digest"
     rmdir -- "$CXO_DATA_DIR/blobs"
   fi
-  rmdir -- "$CXO_DATA_DIR" "$CXO_BACKUP_DIR" "$scratch"
+  rmdir -- "$CXO_DATA_DIR" "$CXO_BACKUP_DIR" "$CXO_TECH_LOG_DIR" "$scratch"
   exit "$status"
 }
 trap cleanup EXIT
@@ -42,13 +48,12 @@ compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U cxo_diag -d cxo_diag \
   < "$repo_dir/deploy/postgres/002-model-ledger.sql"
 compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U cxo_diag -d cxo_diag \
   -c 'DROP INDEX model_call_pending_idx'
-if compose run --name "$failed_upgrade" --no-deps api python -m app.modules.operations.db upgrade; then
+if failure_log=$(compose run --name "$failed_upgrade" --no-deps api python -m app.modules.operations.db upgrade 2>&1); then
   echo 'Expected maintenance to reject the altered legacy schema' >&2
   exit 1
 fi
-failure_log=$(docker logs "$failed_upgrade" 2>&1)
 [[ $failure_log == *'model_call_ledger indexes'* ]]
-echo 'Maintenance failed with a retrievable diagnostic'
+echo 'Maintenance failed with a terminal diagnostic'
 
 compose exec -T redis redis-cli LPUSH celery "$token"
 compose up -d --no-build api worker

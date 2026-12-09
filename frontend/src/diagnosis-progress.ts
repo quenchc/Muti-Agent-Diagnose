@@ -33,7 +33,7 @@ export type Snapshot = Task & {
 };
 type Gap = { from: number; to: number };
 type StreamState = {
-  connection: 'connecting' | 'live' | 'reconnecting' | 'denied';
+  connection: 'connecting' | 'live' | 'reconnecting' | 'denied' | 'removed';
   snapshot?: Snapshot;
   taskUpdate?: Task;
   events: { sequence: number; value: ProgressEvent }[];
@@ -126,6 +126,16 @@ export function useDiagnosisProgress(accountId: string, taskId: string) {
       if (controller.signal.aborted) return false;
       if (value.name === 'access_revoked') {
         deny();
+        return false;
+      }
+      if (value.name === 'retention_removed') {
+        remember(key, 0);
+        stopped = true;
+        const { last_sequence: lastSequence } = JSON.parse(value.data) as { last_sequence: number };
+        update(() => ({
+          ...initial, connection: 'removed',
+          gaps: lastSequence > 0 ? [{ from: 1, to: lastSequence }] : [],
+        }));
         return false;
       }
       if (value.name === 'reset') {

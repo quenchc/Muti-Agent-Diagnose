@@ -2,8 +2,10 @@ import json
 import os
 
 import httpx2
+from psycopg import Error as DatabaseError
 
 from app.modules.knowledge.index_models import DIMENSIONS
+from app.modules.operations.recovery_state import model_available
 
 
 class VectorUnavailable(RuntimeError):
@@ -26,6 +28,8 @@ def vector_value(values):
 def embed(texts):
     base = os.environ.get("CXO_MODEL_SERVICE_URL", "http://model-svc:8001").rstrip("/")
     try:
+        if not model_available("embedding"):
+            raise VectorUnavailable("Recovered embedding weights must pass checksum verification")
         # CPU embedding can take longer on the first request while BGE-M3 loads.
         with httpx2.Client(timeout=httpx2.Timeout(90, connect=3), trust_env=False) as client:
             response = client.post(
@@ -38,5 +42,5 @@ def embed(texts):
         for vector in vectors:
             vector_value(vector)
         return vectors
-    except (httpx2.HTTPError, KeyError, ValueError, TypeError) as error:
+    except (httpx2.HTTPError, DatabaseError, KeyError, ValueError, TypeError) as error:
         raise VectorUnavailable("BGE-M3 embeddings are temporarily unavailable") from error

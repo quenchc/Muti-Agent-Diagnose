@@ -4,7 +4,7 @@ from pathlib import PurePosixPath
 from typing import BinaryIO
 from uuid import UUID
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import column, func, or_, select, table
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -69,6 +69,9 @@ def media_type_for_filename(filename: str) -> str:
 def save_blob(
     session: Session, store: LocalBlobStore, stream: BinaryIO, *, max_bytes: int
 ) -> FileBlob:
+    from app.modules.operations.retention_cache import BLOB_LOCK
+
+    session.execute(select(func.pg_advisory_xact_lock_shared(731148, BLOB_LOCK)))
     stored = store.put(stream, max_bytes=max_bytes)
     session.execute(
         insert(FileBlob)
@@ -89,8 +92,21 @@ def read_blob(session: Session, store: LocalBlobStore, digest: str) -> bytes:
 
 
 def _next_version(session: Session, model, key, resource_id: UUID) -> int:
-    latest = session.scalar(select(func.max(model.version_no)).where(key == resource_id))
-    return (latest or 0) + 1
+    from sqlalchemy import text
+
+    latest = session.scalar(
+        select(func.max(model.version_no))
+        .where(key == resource_id)
+        .execution_options(include_cleanup_marked=True)
+    )
+    watermark = session.execute(
+        text("""
+            SELECT version_no FROM retention_version_watermark
+            WHERE kind = :kind AND resource_id = :resource_id
+        """),
+        {"kind": model.__tablename__, "resource_id": resource_id},
+    ).scalar()
+    return max(latest or 0, watermark or 0) + 1
 
 
 def _write_document_version(
@@ -213,11 +229,16 @@ def owned_draft(
 
 
 def diagnosis_requirements():
-    task = select(DiagnosisTask.id).where(
-        DiagnosisTask.requirement_version_id == RequirementVersion.id
+    tasks = DiagnosisTask.__table__
+    gaps = table("retention_diagnosis_gap", column("requirement_version_id"))
+    task = select(tasks.c.id).where(tasks.c.requirement_version_id == RequirementVersion.id)
+    removed = select(gaps.c.requirement_version_id).where(
+        gaps.c.requirement_version_id == RequirementVersion.id
     )
     follow_up = select(Intake.id).where(Intake.base_version_id == RequirementVersion.id)
-    return select(RequirementVersion.requirement_id).where(or_(task.exists(), follow_up.exists()))
+    return select(RequirementVersion.requirement_id).where(
+        or_(task.exists(), removed.exists(), follow_up.exists())
+    )
 
 
 def _check_draft(

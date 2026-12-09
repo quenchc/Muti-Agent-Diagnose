@@ -24,8 +24,9 @@ const BudgetManagement = lazy(() => import('./BudgetManagement').then((module) =
 const RiskReviewRulesPage = lazy(() => import('./RiskReviewRules').then((module) => ({ default: module.RiskReviewRulesPage })));
 const ReviewsPage = lazy(() => import('./Reviews').then((module) => ({ default: module.ReviewsPage })));
 const WorkCalendarPage = lazy(() => import('./WorkCalendar').then((module) => ({ default: module.WorkCalendarPage })));
+const Retention = lazy(() => import('./Retention'));
 
-const views = { projects: '我的项目', qa: '通用问答', diagnosis: '正式诊断', reports: '诊断报告', reviews: '人工审核', assets: '资产预览', requirements: '需求卡', accounts: '账号管理', catalog: '项目管理', grants: '授权管理', quality: '质量规则', knowledge: '知识资料', sourceRules: '来源规则', governanceRules: '风险与审核规则', workCalendar: '工作日历', budget: '预算管理' } as const;
+const views = { projects: '我的项目', qa: '通用问答', diagnosis: '正式诊断', reports: '诊断报告', reviews: '人工审核', assets: '资产预览', requirements: '需求卡', accounts: '账号管理', catalog: '项目管理', grants: '授权管理', quality: '质量规则', knowledge: '知识资料', sourceRules: '来源规则', governanceRules: '风险与审核规则', workCalendar: '工作日历', budget: '预算管理', retention: '存储与清理' } as const;
 type View = keyof typeof views;
 const noBudgetAccess = async () => null;
 const noGovernanceAccess = async () => null;
@@ -71,7 +72,7 @@ export function Workbench({ account, onLogout, loggingOut }: {
     <aside className="workbench-sidebar">
       <nav className="workbench-nav" aria-label="工作台导航">
         {navItem('projects')}{navItem('qa')}{navItem('diagnosis')}{navItem('reports')}{navItem('reviews')}{navItem('assets')}{navItem('requirements')}
-        {isAdmin && <div className="admin-nav">{navItem('accounts')}{navItem('catalog')}{navItem('grants')}{navItem('quality')}{navItem('knowledge')}{navItem('sourceRules')}{canAccessGovernance && navItem('governanceRules')}{canAccessCalendar && navItem('workCalendar')}{canAccessBudget && navItem('budget')}</div>}
+        {isAdmin && <div className="admin-nav">{navItem('accounts')}{navItem('catalog')}{navItem('grants')}{navItem('quality')}{navItem('knowledge')}{navItem('sourceRules')}{canAccessGovernance && navItem('governanceRules')}{canAccessCalendar && navItem('workCalendar')}{canAccessBudget && navItem('budget')}{navItem('retention')}</div>}
       </nav>
       <ServiceStatus />
     </aside>
@@ -90,7 +91,8 @@ export function Workbench({ account, onLogout, loggingOut }: {
         }} /> : view === 'reviews' ? <ReviewsPage account={account} /> : view === 'assets' ? <AssetPreviewPage showRowReferences={isAdmin} /> : view === 'requirements' ? <BatchCards accountId={account.id} /> : view === 'projects' || !isAdmin ? <ProjectDashboard /> : view === 'budget' ?
           canAccessBudget && budgetAccess ? <BudgetManagement accountId={account.id} access={budgetAccess} /> : <ProjectDashboard /> : view === 'governanceRules' ?
           canAccessGovernance && governanceAccess ? <RiskReviewRulesPage accountId={account.id} access={governanceAccess} /> : <ProjectDashboard /> : view === 'workCalendar' ?
-          canAccessCalendar ? <WorkCalendarPage accountId={account.id} /> : <ProjectDashboard /> : view === 'accounts' ?
+          (canAccessCalendar ? <WorkCalendarPage accountId={account.id} /> : <ProjectDashboard />) : view === 'retention' ?
+          <Retention accountId={account.id} /> : view === 'accounts' ?
           <AccountsPage account={account} onOpenGrants={openGrants} /> : view === 'catalog' ? <ProjectsPage accountId={account.id} /> : view === 'quality' ? <QualityRulesPage accountId={account.id} /> : view === 'knowledge' ? <KnowledgePage accountId={account.id} /> : view === 'sourceRules' ? <SourceRulesPage accountId={account.id} /> :
           <GrantsPage account={account} selectedAccount={selectedAccount} onSelectAccount={setSelectedAccount} />}
       </Suspense>

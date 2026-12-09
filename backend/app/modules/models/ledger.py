@@ -1,6 +1,6 @@
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
@@ -14,6 +14,7 @@ MODEL_ID = "deepseek-flash"
 MONTHLY_LIMIT = Decimal("200.00")
 SCOPE_LIMITS = {"diagnosis": Decimal("5.00"), "question": Decimal("0.50")}
 MAX_LEDGER_AMOUNT = Decimal("10000000000000000")
+BILLING_LOCK = "SELECT pg_advisory_xact_lock(731148, 102)"
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,36 @@ class DispatchBlocked(RuntimeError):
 
 class SettlementNotFound(ValueError):
     """The attempt named in the settlement does not exist."""
+
+
+def has_recovery_state(connection: Connection) -> bool:
+    return connection.execute("SELECT to_regclass('cxo_recovery.state') IS NOT NULL").fetchone()[0]
+
+
+def retired_successor(connection: Connection) -> str | None:
+    exists = connection.execute(
+        "SELECT to_regclass('cxo_deployment.retired') IS NOT NULL"
+    ).fetchone()[0]
+    if not exists:
+        return None
+    row = connection.execute("SELECT successor FROM cxo_deployment.retired").fetchone()
+    return row[0] if row else None
+
+
+def recovery_billing_ready(connection: Connection) -> bool:
+    return connection.execute(
+        """
+        SELECT activated_at IS NOT NULL AND billing_reviewed_at IS NOT NULL
+        FROM cxo_recovery.state WHERE id
+        """
+    ).fetchone() == (True,)
+
+
+def recovered_month_limit(connection: Connection, month: date) -> Decimal | None:
+    row = connection.execute(
+        "SELECT dispatch_limit FROM cxo_recovery.billing_month WHERE month = %s", (month,)
+    ).fetchone()
+    return row[0] if row else None
 
 
 def quote_reservation(
@@ -119,7 +150,7 @@ def settle_attempt(
         or not evidence.strip()
     ):
         raise ValueError("A representable, nonnegative amount and settlement evidence are required")
-    connection.execute("SELECT pg_advisory_xact_lock(731148, 102)")
+    connection.execute(BILLING_LOCK)
     row = connection.execute(
         """
         SELECT status, actual, provider_response_id FROM model_call_ledger
@@ -260,7 +291,12 @@ class PostgresLedger:
             raise ValueError("Invalid attempt or token ceilings")
         with self.connect() as connection:
             # Serialize evaluation of application and task budgets with settlement.
-            connection.execute("SELECT pg_advisory_xact_lock(731148, 102)")
+            connection.execute(BILLING_LOCK)
+            recovering = has_recovery_state(connection)
+            if recovering and not recovery_billing_ready(connection):
+                raise DispatchBlocked("recovery_billing_pending")
+            if retired_successor(connection) is not None:
+                raise DispatchBlocked("retired_database")
             _expire_pending(connection)
             existing = connection.execute(
                 "SELECT status FROM model_call_ledger WHERE call_id = %s AND attempt = %s "
@@ -296,7 +332,7 @@ class PostgresLedger:
                     self.before_reservation()
                 if self.connection_dispatch_guard is not None:
                     self.connection_dispatch_guard(connection)
-                self._reserve(connection, scope, attempt, input_ceiling, output_ceiling)
+                self._reserve(connection, scope, attempt, input_ceiling, output_ceiling, recovering)
                 # A permission change during reservation must roll back the unsent attempt.
                 if self.dispatch_guard is not None:
                     self.dispatch_guard()
@@ -310,6 +346,7 @@ class PostgresLedger:
         attempt: int,
         input_ceiling: int,
         output_ceiling: int,
+        recovering: bool,
     ):
         supplied_time = self.clock() if self.clock is not None else None
         if supplied_time is not None and supplied_time.utcoffset() is None:
@@ -349,6 +386,8 @@ class PostgresLedger:
             ),
         ).fetchone()
         monthly_limit = MONTHLY_LIMIT if month_override is None else month_override
+        if recovering and (verified_limit := recovered_month_limit(connection, month)) is not None:
+            monthly_limit = min(monthly_limit, verified_limit)
         scope_limit = SCOPE_LIMITS.get(scope.kind) if task_override is None else task_override
         ceilings = (input_ceiling, output_ceiling)
         blocked = None
@@ -412,7 +451,7 @@ class PostgresLedger:
             durable_values = (retry_after, result)
 
         with self.connect() as connection:
-            connection.execute("SELECT pg_advisory_xact_lock(731148, 102)")
+            connection.execute(BILLING_LOCK)
             row = connection.execute(
                 f"""
                 UPDATE model_call_ledger SET

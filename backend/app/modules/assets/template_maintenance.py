@@ -5,12 +5,14 @@ import csv
 from pathlib import Path
 
 from openpyxl import Workbook
+from psycopg import Error as DatabaseError
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.database import session_scope
 from app.modules.assets.preview import PreviewConfig, save_preview_config
 from app.modules.assets.template_schema import TEMPLATES, AssetCode
 from app.modules.assets.template_store import ImportManifest, import_templates
+from app.modules.operations.maintenance import MaintenanceError, require_writer
 
 
 def write_template(asset: AssetCode, path: Path) -> None:
@@ -48,15 +50,17 @@ def main() -> None:
                 print(args.path)
             case "import":
                 manifest = ImportManifest.model_validate_json(args.manifest.read_bytes())
-                with session_scope() as session:
+                with require_writer("local:asset-import"), session_scope() as session:
                     counts = import_templates(session, manifest, args.manifest.resolve().parent)
                 print(manifest.version, counts)
             case "configure":
                 config = PreviewConfig.model_validate_json(args.configuration.read_bytes())
-                with session_scope() as session:
+                with require_writer("local:preview-config"), session_scope() as session:
                     save_preview_config(session, args.asset, config)
                 print(f"{args.asset} preview configured")
-    except (OSError, ValueError, SQLAlchemyError) as exc:
+    except DatabaseError:
+        parser.exit(1, "Asset templates: database connection failed\n")
+    except (OSError, ValueError, SQLAlchemyError, MaintenanceError) as exc:
         parser.exit(1, f"Asset templates: {exc}\n")
 
 

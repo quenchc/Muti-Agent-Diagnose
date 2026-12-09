@@ -1,16 +1,35 @@
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from functools import lru_cache
 
 import psycopg
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
-from sqlalchemy import Engine, create_engine
-from sqlalchemy.orm import DeclarativeBase, Session
+from sqlalchemy import DateTime, Engine, create_engine, event
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, with_loader_criteria
 
 
 class Base(DeclarativeBase):
     pass
+
+
+class CleanupMarked:
+    cleanup_marked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+@event.listens_for(Session, "do_orm_execute")
+def hide_marked_business(execution):
+    if (
+        execution.is_select
+        and execution.is_orm_statement
+        and not execution.execution_options.get("include_cleanup_marked")
+    ):
+        execution.statement = execution.statement.options(
+            with_loader_criteria(
+                CleanupMarked, lambda row: row.cleanup_marked_at.is_(None), include_aliases=True
+            )
+        )
 
 
 def _conninfo() -> str:

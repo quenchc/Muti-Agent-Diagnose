@@ -21,7 +21,14 @@ from app.modules.diagnosis.models import DiagnosisTask
 from app.modules.identity.access import has_permission
 from app.modules.identity.audit import record
 from app.modules.identity.errors import IdentityError, invalid_input, not_found
-from app.modules.models.ledger import MODEL_ID, MONTHLY_LIMIT, SCOPE_LIMITS
+from app.modules.models.ledger import (
+    MODEL_ID,
+    MONTHLY_LIMIT,
+    SCOPE_LIMITS,
+    has_recovery_state,
+    recovered_month_limit,
+    recovery_billing_ready,
+)
 from app.modules.resources import access as resource_access
 from app.modules.resources.models import RequirementVersion
 
@@ -115,6 +122,16 @@ def monthly_limit(session, month):
     return MONTHLY_LIMIT if override is None else override
 
 
+def _dispatch_limit(session, month, configured):
+    connection = session.connection().connection.driver_connection
+    if not has_recovery_state(connection):
+        return configured
+    if not recovery_billing_ready(connection):
+        return Decimal(0)
+    verified_limit = recovered_month_limit(connection, month)
+    return configured if verified_limit is None else min(configured, verified_limit)
+
+
 def task_limit(session, task_id):
     override = session.scalar(select(TASK_LIMITS.c.amount).where(TASK_LIMITS.c.task_id == task_id))
     return SCOPE_LIMITS["diagnosis"] if override is None else override
@@ -187,7 +204,7 @@ def overview(session, actor, period, offset):
         "actual": money(actual),
         "reserved": money(reserved),
         "pending": money(pending),
-        "available": money(max(Decimal(0), limit - spent)),
+        "available": money(max(Decimal(0), _dispatch_limit(session, period, limit) - spent)),
         "alert": alert,
         "reconciliation": [
             dict(row) | {"reserved": money(row["reserved"])} for row in entries[:PAGE_SIZE]
@@ -285,7 +302,10 @@ def settle(session, actor, call_id, attempt, data):
     from app.modules.models.ledger import SettlementNotFound, settle_attempt
 
     require(session, actor, "manage_budget")
+    _lock(session)
     connection = session.connection().connection.driver_connection
+    if has_recovery_state(connection) and not recovery_billing_ready(connection):
+        raise IdentityError("recovery_billing_pending", "请先通过本机维护命令完成恢复费用对账", 409)
     try:
         changed, old = settle_attempt(connection, call_id, attempt, data.actual, data.evidence)
     except SettlementNotFound:
@@ -362,7 +382,8 @@ def resume_block(session, task_id, required, ceilings=None):
             return "price_unavailable"
     period = month_now(session, now)
     month_actual, month_reserved, _, _ = _totals(session, LEDGER.c.month == period)
-    monthly_left = monthly_limit(session, period) - month_actual - month_reserved
+    cap = _dispatch_limit(session, period, monthly_limit(session, period))
+    monthly_left = cap - month_actual - month_reserved
     task_left = task_limit(session, task_id) - actual - reserved
     if monthly_left < required:
         return "monthly_budget"

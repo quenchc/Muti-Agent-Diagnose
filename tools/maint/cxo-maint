@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+tools_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+deploy_dir=$(cd -- "$tools_dir/../../deploy" && pwd)
+state_file=${CXO_DEPLOYMENT_STATE:-"$deploy_dir/.cxo-runtime"}
+layout_text=$(bash "$tools_dir/compose.sh" --show-active-layout)
+mapfile -t layout <<< "$layout_text"
+active_db=${layout[0]}
+active_data=${layout[1]}
+backup_data=${layout[2]}
+
+compose() { bash "$tools_dir/compose.sh" "$@"; }
+
+case ${1:-} in
+  switch|review-access|reconcile)
+    [[ ! -e $state_file.pending && ! -e $state_file.rollback ]] || {
+      echo 'Finish the interrupted switch or rollback before continuing.' >&2
+      exit 1
+    }
+    ;;
+esac
+
+use_layout() {
+  CXO_RUNTIME_OVERRIDE=1 CXO_ACTIVE_DB=$1 CXO_DATA_DIR=$2 compose "${@:3}"
+}
+
+confirm() {
+  local answer
+  [[ -t 0 ]] && read -r -p "Type $1 to confirm: " answer && [[ $answer == "$1" ]]
+}
+
+recovery_dir() {
+  [[ $1 == /* && $1 != *$'\n'* && $1 != *$'\r'* ]] || return 1
+  local dir
+  dir=$(realpath -e -- "$1") || return 1
+  [[ -d $dir && $dir != / &&
+     $dir/ != "$active_data/"* && $active_data/ != "$dir/"* &&
+     $dir/ != "$backup_data/"* && $backup_data/ != "$dir/"* ]] || return 1
+  printf '%s\n' "$dir"
+}
+
+record_layout() {
+  local target=$1 tmp
+  shift
+  tmp=$(mktemp -- "$target.tmp.XXXXXXXX") || return 1
+  if ! printf '%s\n' "$@" > "$tmp" || ! mv -f -- "$tmp" "$target"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+
+switch_layout() {
+  local next_db=$1 next_data=$2
+  printf 'Source: %s %s\nTarget: %s %s\n' "$active_db" "$active_data" "$next_db" "$next_data"
+  compose run --rm --no-deps -T recovery validate-restore "$next_db" || return 1
+  confirm SWITCH || return 1
+  record_layout "$state_file.pending" "$next_db" "$next_data" "$active_db" "$active_data" || return 1
+  if compose run --rm --no-deps -T recovery activate-restore "$next_db" &&
+     compose stop api worker &&
+     record_layout "$state_file" "$next_db" "$next_data" "$active_db" "$active_data" &&
+     compose up -d --wait --wait-timeout 120 api worker; then
+    rm -f -- "$state_file.pending"
+    printf 'Active database: %s\nRetired database and files retained: %s %s\n' \
+      "$next_db" "$active_db" "$active_data"
+    return
+  fi
+  echo 'Cutover startup failed. Returning to the previous deployment.' >&2
+  recover_switch "$next_db" "$next_data" "$active_db" "$active_data" || return 1
+  return 1
+}
+
+recover_switch() {
+  use_layout "$1" "$2" stop api worker || return 1
+  use_layout "$3" "$4" run --rm --no-deps -T maintenance \
+    reverse-cutover "$1" --compensate || return 1
+  record_layout "$state_file" "$3" "$4" "" "" || return 1
+  compose up -d --wait --wait-timeout 120 api worker || return 1
+  rm -f -- "$state_file.pending"
+}
+
+case ${1:-} in
+  backup|verify|clean)
+    printf 'Host data directory: %s\nHost backup directory: %s\n' \
+      "$active_data" "$backup_data"
+    ;;
+  restore|validate-restore|switch)
+    command=$1
+    if [[ $command == restore && $# == 4 ]]; then
+      database=$3
+      directory=$4
+    elif [[ $command != restore && $# == 3 ]]; then
+      database=$2
+      directory=$3
+    else
+      echo 'Usage: cxo-maint restore ARCHIVE DB DIRECTORY or cxo-maint validate-restore|switch DB DIRECTORY.' >&2
+      exit 2
+    fi
+    if [[ ! $database =~ ^[a-z][a-z0-9_]{0,62}$ || $database == "$active_db" ]]; then
+      echo 'Choose an independent PostgreSQL database name.' >&2
+      exit 2
+    fi
+    CXO_RESTORE_DIR=$(recovery_dir "$directory") || {
+      echo 'Recovery directory must exist, be absolute, and stay separate from runtime and backups.' >&2
+      exit 2
+    }
+    export CXO_RESTORE_DIR
+    printf 'Current database: %s\nHost recovery directory: %s\n' "$active_db" "$CXO_RESTORE_DIR"
+    if [[ $command == restore ]]; then
+      CXO_RESTORE_DB_FREE_BYTES=$(compose exec -T postgres sh -ec \
+        'df -PB1 "$PGDATA" | awk "NR==2 {print \$4}"')
+      export CXO_RESTORE_DB_FREE_BYTES
+      exec bash "$tools_dir/compose.sh" run --rm --no-deps recovery restore "$2" "$database"
+    elif [[ $command == validate-restore ]]; then
+      exec bash "$tools_dir/compose.sh" run --rm --no-deps -T recovery validate-restore "$database"
+    fi
+    exec 9>"$state_file.lock"
+    flock -n 9
+    [[ $(compose --show-active-layout) == "$layout_text" ]] || exit 1
+    [[ ! -e $state_file.pending ]] || {
+      echo 'An interrupted switch needs cxo-maint recover-switch.' >&2
+      exit 1
+    }
+    switch_layout "$database" "$CXO_RESTORE_DIR"
+    exit
+    ;;
+  recover-switch)
+    [[ $# == 1 && -f $state_file.pending ]] || exit 2
+    exec 9>"$state_file.lock"
+    flock -n 9
+    mapfile -t pending < "$state_file.pending"
+    [[ ${#pending[@]} == 4 ]] || exit 2
+    printf 'Interrupted target: %s %s\nRestore deployment: %s %s\n' "${pending[@]}"
+    confirm ROLLBACK || exit 1
+    recover_switch "${pending[@]}"
+    exit
+    ;;
+  rollback)
+    [[ $# == 1 && -f $state_file && ! -e $state_file.pending ]] || exit 2
+    exec 9>"$state_file.lock"
+    flock -n 9
+    [[ $(compose --show-active-layout) == "$layout_text" ]] || exit 1
+    if [[ -f $state_file.rollback ]]; then
+      mapfile -t previous < "$state_file.rollback"
+    else
+      mapfile -t previous < "$state_file"
+    fi
+    [[ ${#previous[@]} == 4 && -n ${previous[2]} && -d ${previous[3]} ]] || {
+        echo 'No retained previous deployment is configured.' >&2
+        exit 1
+      }
+    printf 'Source: %s %s\nRollback target: %s %s\n' \
+      "${previous[@]}"
+    confirm ROLLBACK || exit 1
+    record_layout "$state_file.rollback" "${previous[@]}"
+    use_layout "${previous[2]}" "${previous[3]}" run --rm --no-deps -T maintenance \
+      reverse-cutover "${previous[0]}"
+    compose stop api worker
+    record_layout "$state_file" "${previous[2]}" "${previous[3]}" "" ""
+    compose up -d --wait --wait-timeout 120 api worker
+    rm -f -- "$state_file.rollback"
+    exit
+    ;;
+  reconcile)
+    [[ $# == 2 && -f $2 ]] || exit 2
+    evidence=$(realpath -e -- "$2")
+    exec bash "$tools_dir/compose.sh" run --rm --no-deps \
+      -v "$evidence:/var/lib/cxo-diag/billing-evidence.json:ro" \
+      maintenance reconcile /var/lib/cxo-diag/billing-evidence.json
+    ;;
+esac
+exec bash "$tools_dir/compose.sh" run --rm --no-deps maintenance "$@"

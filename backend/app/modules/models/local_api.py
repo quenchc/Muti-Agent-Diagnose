@@ -1,6 +1,6 @@
-import logging
 from contextlib import asynccontextmanager
 from dataclasses import asdict
+from time import perf_counter
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Request
@@ -16,8 +16,8 @@ from app.modules.models.local_inference import InvalidModelInput, load_embedding
 from app.modules.models.local_parse import KNOWLEDGE_PDF_BYTES, MAX_PDF_BYTES, load_pdf_parser
 from app.modules.models.local_queue import InferenceQueue, QueueFull
 from app.modules.models.review import review_regions
+from app.modules.operations.technical_logs import log_event
 
-logger = logging.getLogger(__name__)
 Text = Annotated[str, Field(min_length=1, max_length=32_768)]
 Batch = Annotated[list[Text], Field(min_length=1, max_length=16)]
 TokenCeiling = Annotated[int, Field(ge=1, le=8192)]
@@ -65,18 +65,31 @@ router = APIRouter(prefix="/v1", lifespan=lifespan)
 
 
 async def _run(request: Request, name: str, *args):
+    started = perf_counter()
+    failure = None
+    status = 200
     try:
         return asdict(await request.state.model_queues[name].submit(*args))
-    except QueueFull:
+    except QueueFull as error:
+        failure, status = error, 429
         raise HTTPException(429, f"{name} queue is full") from None
     except InvalidModelInput as error:
+        failure, status = error, 422
         raise HTTPException(422, str(error)) from None
     except Exception as error:
-        if name == "parse":
-            logger.warning("Local parsing failed (%s)", type(error).__name__)
-        else:
-            logger.exception("Local %s operation failed", name)
+        failure, status = error, 503
         raise HTTPException(503, f"{name} operation unavailable") from None
+    finally:
+        log_event(
+            "model",
+            "tool_call",
+            phase="inference",
+            tool=name,
+            error=failure,
+            status=status,
+            elapsed_ms=round((perf_counter() - started) * 1000),
+            calls=1,
+        )
 
 
 @router.get("/queues")

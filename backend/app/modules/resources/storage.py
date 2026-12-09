@@ -4,6 +4,7 @@ import re
 import stat
 import tempfile
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -86,10 +87,35 @@ class LocalBlobStore:
             raise BlobUnavailable("Invalid blob metadata")
 
         try:
-            self._check_directories()
             return b"".join(self._verified_chunks(StoredBlob(digest, byte_size)))
         except OSError as exc:
             raise BlobUnavailable("Blob storage is unavailable") from exc
+
+    def remove(self, digest: str) -> None:
+        if not _DIGEST_PATTERN.fullmatch(digest):
+            raise BlobUnavailable("Invalid blob digest")
+        try:
+            directory = self._check_directories()
+            path = self._directory / digest
+            _regular_file(path)
+            self._check_blob_directory(directory)
+            path.unlink()
+        except FileNotFoundError:
+            pass
+
+    @contextmanager
+    def open_blob(self, blob: StoredBlob) -> Iterator[BinaryIO]:
+        """Open an immutable blob for a caller that validates its streamed checksum."""
+        if not _DIGEST_PATTERN.fullmatch(blob.digest):
+            raise BlobUnavailable("Invalid blob digest")
+        self._check_directories()
+        path = self._directory / blob.digest
+        expected = _regular_file(path)
+        with os.fdopen(os.open(path, _READ_FLAGS), "rb") as source:
+            opened = os.fstat(source.fileno())
+            if not os.path.samestat(expected, opened) or opened.st_size != blob.byte_size:
+                raise BlobUnavailable("Blob size or identity does not match metadata")
+            yield source
 
     def _check_directories(self, *, create: bool = False) -> os.stat_result:
         for parent in reversed(self._directory.parents):
@@ -101,16 +127,10 @@ class LocalBlobStore:
             raise BlobUnavailable("Blob directory changed during upload")
 
     def _verified_chunks(self, blob: StoredBlob) -> Iterator[bytes]:
-        path = self._directory / blob.digest
-        expected = _regular_file(path)
         checksum = hashlib.sha256()
         remaining = blob.byte_size
 
-        with os.fdopen(os.open(path, _READ_FLAGS), "rb") as source:
-            opened = os.fstat(source.fileno())
-            if not os.path.samestat(expected, opened) or opened.st_size != remaining:
-                raise BlobUnavailable("Blob size or identity does not match metadata")
-
+        with self.open_blob(blob) as source:
             while remaining and (chunk := source.read(min(_CHUNK_SIZE, remaining))):
                 remaining -= len(chunk)
                 checksum.update(chunk)

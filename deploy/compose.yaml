@@ -5,6 +5,20 @@ x-backend: &backend
   user: "${CXO_UID:-1000}:${CXO_GID:-1000}"
   init: true
 
+x-runtime-logging: &runtime-logging
+  driver: none
+
+x-log-mount: &log-mount
+  type: bind
+  source: ${CXO_TECH_LOG_DIR:-/srv/cxo-diag/logs}
+  target: /var/lib/cxo-diag/technical-logs
+  bind:
+    create_host_path: false
+
+x-log-env: &log-env
+  CXO_TECH_LOG_PATH: /var/lib/cxo-diag/technical-logs
+  CXO_TECH_LOG_RETENTION_DAYS: ${CXO_TECH_LOG_RETENTION_DAYS:-30}
+
 x-data-mount: &data-mount
   type: bind
   source: ${CXO_DATA_DIR:-/srv/cxo-diag/data}
@@ -13,21 +27,24 @@ x-data-mount: &data-mount
     create_host_path: false
 
 x-backend-env: &backend-env
+  <<: *log-env
   CELERY_BROKER_URL: redis://redis:6379/0
   CXO_DATA_PATH: /var/lib/cxo-diag/files
+  CXO_EXTERNAL_CREDENTIAL_CONFIGURED: ${DEEPSEEK_API_KEY:+1}
   POSTGRES_HOST: postgres
-  POSTGRES_DB: cxo_diag
+  POSTGRES_DB: ${CXO_ACTIVE_DB:-cxo_diag}
   POSTGRES_USER: cxo_diag
   POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in deploy/.env or the shell}
 
 services:
   api:
     <<: *backend
+    logging: *runtime-logging
     build:
       context: ../backend
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
     environment: *backend-env
-    volumes: [*data-mount]
+    volumes: [*data-mount, *log-mount]
     ports:
       - "127.0.0.1:${CXO_API_PORT:-8000}:8000"
     depends_on:
@@ -48,27 +65,78 @@ services:
 
   worker:
     <<: *backend
+    logging: *runtime-logging
     pull_policy: never
     command: ["celery", "-A", "app.worker:celery_app", "worker", "--loglevel=INFO", "--concurrency=4", "--prefetch-multiplier=1", "--beat", "--schedule=/tmp/cxo-celerybeat"]
     environment:
       <<: *backend-env
       CXO_MODEL_SERVICE_URL: http://model-svc:8001
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
-    volumes: [*data-mount]
+    volumes: [*data-mount, *log-mount]
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "celery -A app.worker:celery_app inspect --timeout=3 --destination \"celery@$$(hostname)\" ping"]
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import os, socket; from celery import Celery;
+          probe = Celery(broker=os.environ['CELERY_BROKER_URL']);
+          raise SystemExit(not probe.control.ping(destination=['celery@' + socket.gethostname()], timeout=3))
       interval: 10s
-      timeout: 6s
+      timeout: 8s
       retries: 8
       start_period: 5s
 
+  maintenance:
+    <<: *backend
+    image: cxo-diag-maintenance:local
+    profiles: ["maintenance"]
+    build:
+      context: ../backend
+      target: maintenance
+    environment:
+      <<: *backend-env
+      CXO_BACKUP_PATH: /var/lib/cxo-diag/backups
+      CXO_MODEL_CACHE: /var/lib/cxo-models
+      CXO_MAINT_WAIT_SECONDS: ${CXO_MAINT_WAIT_SECONDS:-600}
+    volumes:
+      - <<: *data-mount
+        read_only: true
+      - *log-mount
+      - type: bind
+        source: ${CXO_BACKUP_DIR:-/srv/cxo-diag/backups}
+        target: /var/lib/cxo-diag/backups
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${CXO_MODEL_CACHE:-/srv/cxo-diag/model-cache}
+        target: /var/lib/cxo-models
+        read_only: true
+        bind:
+          create_host_path: false
+
+  recovery:
+    extends:
+      service: maintenance
+    profiles: ["recovery"]
+    environment:
+      CXO_RESTORE_PATH: /var/lib/cxo-diag/recovery
+      CXO_RESTORE_DB_FREE_BYTES: ${CXO_RESTORE_DB_FREE_BYTES:-0}
+    volumes:
+      - type: bind
+        source: ${CXO_RESTORE_DIR:-/srv/cxo-diag/recovery}
+        target: /var/lib/cxo-diag/recovery
+        bind:
+          create_host_path: false
+
   postgres:
     image: pgvector/pgvector:0.8.7-pg17-bookworm
+    logging: *runtime-logging
     environment:
       POSTGRES_DB: cxo_diag
       POSTGRES_USER: cxo_diag
@@ -83,6 +151,7 @@ services:
 
   redis:
     image: redis:7.4-bookworm
+    logging: *runtime-logging
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redis-data:/data
@@ -94,10 +163,13 @@ services:
 
   model-svc:
     <<: *backend
+    logging: *runtime-logging
     pull_policy: never
-    command: ["uvicorn", "app.modules.models.api:app", "--host", "0.0.0.0", "--port", "8001"]
+    command: ["uvicorn", "app.modules.models.api:app", "--host", "0.0.0.0", "--port", "8001", "--no-access-log"]
     environment:
+      <<: *log-env
       CXO_REQUIRE_GPU: "0"
+    volumes: [*log-mount]
     healthcheck:
       test:
         - CMD

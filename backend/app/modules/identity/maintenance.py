@@ -2,8 +2,10 @@ import argparse
 import secrets
 import sys
 import warnings
+from contextlib import contextmanager
 from getpass import GetPassWarning, getpass
 
+from psycopg import Error as DatabaseError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -11,6 +13,7 @@ from app.database import session_scope
 from app.modules.identity import admin, audit, security
 from app.modules.identity.errors import IdentityError, invalid_input, not_found
 from app.modules.identity.models import Account, RoleGrant
+from app.modules.operations.maintenance import writer
 from app.modules.operations.schema import schema_status
 
 DEMO_PROJECTS = {
@@ -29,6 +32,15 @@ DEMO_ACCOUNTS = {
     "eval_1": ((), (), "read"),
     "viewer_rd": ((), ("demo-rd",), "read"),
 }
+
+
+@contextmanager
+def account_write():
+    with writer("local:account") as lease:
+        if lease is None:
+            raise IdentityError("maintenance_active", "系统正在维护，请稍后重试", 503)
+        with session_scope() as session:
+            yield session
 
 
 def read_new_password(username: str) -> str:
@@ -72,6 +84,7 @@ def recover_admin(session: Session, username: str, password: str, reason: str) -
     )
     if account is None:
         raise not_found()
+    admin.require_recovery_review(session, account.id)
     if account.password_hash is not None and security.verify_password(
         account.password_hash, password
     ):
@@ -106,6 +119,7 @@ def issue_account(session: Session, username: str, password: str, reason: str) -
     )
     if account is None:
         raise not_found()
+    admin.require_recovery_review(session, account.id)
     if account.password_hash is not None:
         raise IdentityError("already_enrolled", "该账号已签发初始口令", 409)
     account.password_hash = security.HASHER.hash(password)
@@ -179,25 +193,28 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "init-admins":
             names = (args.user_a, args.user_b)
             passwords = (read_new_password(names[0]), read_new_password(names[1]))
-            with session_scope() as session:
+            with account_write() as session:
                 initialize_admins(session, names, passwords)
             print("Initialized two administrators without project grants.")
         elif args.command == "recover-admin":
             password = read_new_password(args.username)
-            with session_scope() as session:
+            with account_write() as session:
                 recover_admin(session, args.username, password, args.reason)
             print("Restored the existing administrator. Set a new password after signing in.")
         elif args.command == "issue-account":
             password = read_new_password(args.username)
-            with session_scope() as session:
+            with account_write() as session:
                 issue_account(session, args.username, password, args.reason)
             print("Issued the first password. Deliver it directly to the account holder.")
         else:
-            with session_scope() as session:
+            with account_write() as session:
                 credentials = seed_demo(session)
             print("Synthetic accounts and initial passwords")
             for username, password in credentials.items():
                 print(f"{username}\t{password}")
+    except DatabaseError:
+        print("Database operation failed.", file=sys.stderr)
+        return 1
     except (IdentityError, GetPassWarning, EOFError) as error:
         print(str(error) or "An interactive terminal is required.", file=sys.stderr)
         return 1

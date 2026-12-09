@@ -3,6 +3,10 @@ from pathlib import Path
 
 BGE = ("bge-m3", "5617a9f61b028005a4858fdac845db406aefb181")
 RERANKER = ("bge-reranker-v2-m3", "953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e")
+BGE_WEIGHTS = "pytorch_model.bin"
+RERANKER_WEIGHTS = "model.safetensors"
+BGE_WEIGHTS_SHA256 = "b5e0ce3470abf5ef3831aa1bd5553b486803e83251590ab7ff35a117cf6aad38"
+RERANKER_WEIGHTS_SHA256 = "d9e3e081faff1eefb84019509b2f5558fd74c1a05a2c7db22f74174fcedb5286"
 
 
 class InvalidModelInput(ValueError):
@@ -23,7 +27,7 @@ def load_embeddings():
     import torch
     from transformers import AutoModel, AutoTokenizer
 
-    source, options = _model_source(BGE, "pytorch_model.bin")
+    source, options = _model_source(BGE, BGE_WEIGHTS)
     tokenizer = AutoTokenizer.from_pretrained(source, **options)
     model = AutoModel.from_pretrained(source, use_safetensors=False, **options).to("cpu").eval()
 
@@ -44,7 +48,7 @@ def load_reranker():
 
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is required for BAAI/bge-reranker-v2-m3")
-    source, options = _model_source(RERANKER, "model.safetensors")
+    source, options = _model_source(RERANKER, RERANKER_WEIGHTS)
     tokenizer = AutoTokenizer.from_pretrained(source, **options)
     model = AutoModelForSequenceClassification.from_pretrained(
         source,

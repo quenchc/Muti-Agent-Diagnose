@@ -12,6 +12,7 @@ from sqlalchemy import Engine
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
 from app.database import get_engine
+from app.modules.operations import maintenance
 from app.modules.operations.schema import (
     LOCK_KEY,
     LOCK_MIGRATION,
@@ -53,11 +54,13 @@ def main() -> int:
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     try:
-        status = (
-            schema_status()
-            if args.operation == "status"
-            else upgrade_database(get_engine(), migration_config())
-        )
+        if args.operation == "status":
+            status = schema_status()
+        else:
+            with maintenance.writer("local:schema-upgrade") as lease:
+                if lease is None:
+                    raise maintenance.MaintenanceError("Backup maintenance is active")
+                status = upgrade_database(get_engine(), migration_config())
     except (DBAPIError, psycopg.Error) as error:
         cause = error.orig if isinstance(error, DBAPIError) else error
         diagnostic = getattr(cause, "diag", None)

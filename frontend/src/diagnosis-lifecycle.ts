@@ -24,6 +24,7 @@ export const taskReasons: Record<string, string> = {
   incomplete_evidence: '依据仍需补充',
   in_flight: '已发出的调用待回执',
   unknown_receipt: '已发出的调用状态不明，待对账',
+  restored_snapshot: '任务来自恢复快照，待复核后继续',
   version_changed: '需求版本已更新',
   rule_changed: '适用规则已变化',
   rule_applicability_pending: '新规则是否适用待核实',

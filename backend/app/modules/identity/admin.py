@@ -52,6 +52,20 @@ def reason_text(value: str) -> str:
     return checked_text(value, "变更原因", 500)
 
 
+def require_recovery_review(session: Session, account_id: UUID) -> None:
+    if session.scalar(text("SELECT to_regclass('cxo_recovery.access_account')")) is None:
+        return
+    pending = session.scalar(
+        text("""
+            SELECT 1 FROM cxo_recovery.access_account
+            WHERE account_id = :account_id AND reviewed_at IS NULL
+        """),
+        {"account_id": account_id},
+    )
+    if pending:
+        raise IdentityError("restore_access_pending", "恢复账号须先通过访问复核", 409)
+
+
 def _other_account(session: Session, actor: Account, account_id: UUID) -> Account:
     require_admin(session, actor)
     if actor.id == account_id:
@@ -118,8 +132,10 @@ def set_account_active(
 ) -> Account:
     target = _other_account(session, actor, account_id)
     reason = reason_text(reason)
-    if active and target.password_hash is None:
-        raise IdentityError("enrollment_required", "请由本机维护者签发初始口令", 409)
+    if active:
+        require_recovery_review(session, account_id)
+        if target.password_hash is None:
+            raise IdentityError("enrollment_required", "请由本机维护者签发初始口令", 409)
     if active != target.active:
         if not active:
             security.end_account_sessions(session, account_id)
@@ -284,6 +300,8 @@ def set_grant(
     )
     if target is None:
         raise not_found()
+    if enabled:
+        require_recovery_review(session, account_id)
     reason = reason_text(reason)
     if kind not in GRANTS:
         raise invalid_input("授权类型无效")

@@ -102,15 +102,31 @@ def _issue_cookie(request: Request, response: Response, token: str) -> None:
 
 @contextmanager
 def _operation(
-    request: Request, *, admin_write: bool = False, allow_password_change: bool = False
+    request: Request,
+    *,
+    admin_write: bool = False,
+    allow_password_change: bool = False,
+    retention_confirmation: bool = False,
 ) -> Iterator[tuple[Session, Account]]:
     token = _cookie_token(request)
     with session_scope() as session:
+        maintenance_read_only = getattr(request.state, "maintenance_read_only", False)
+        if maintenance_read_only:
+            session.connection().exec_driver_sql("SET TRANSACTION READ ONLY")
         if admin_write:
             admin.lock_admin_changes(session)
-        actor = security.authenticated(session, token, allow_password_change=allow_password_change)
+        actor = security.authenticated(
+            session,
+            token,
+            allow_password_change=allow_password_change,
+            refresh_activity=not maintenance_read_only,
+        )
         if admin_write:
             security.verify_account_context(actor, _expected_account(request))
+        if retention_confirmation:
+            session.connection().exec_driver_sql("SELECT pg_advisory_xact_lock(731148, 452)")
+        elif request.method not in {"GET", "HEAD", "OPTIONS"}:
+            session.connection().exec_driver_sql("SELECT pg_advisory_xact_lock_shared(731148, 452)")
         yield session, actor
 
 

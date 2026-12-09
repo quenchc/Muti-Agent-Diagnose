@@ -440,6 +440,13 @@ def cleanup_stale_pdf_cache(
     now: datetime | None = None,
 ) -> int:
     """Remove report PDF cache entries not accessed within max_age_days (T-37)."""
+    from app.modules.operations.retention_cache import queue_blobs
+
     cutoff = (now or datetime.now(UTC)) - timedelta(days=max_age_days)
-    result = session.execute(delete(ReportPdfCache).where(ReportPdfCache.last_accessed_at < cutoff))
-    return int(result.rowcount or 0)
+    digests = session.scalars(
+        delete(ReportPdfCache)
+        .where(ReportPdfCache.last_accessed_at < cutoff)
+        .returning(ReportPdfCache.blob_digest)
+    ).all()
+    queue_blobs(session, digests)
+    return len(digests)

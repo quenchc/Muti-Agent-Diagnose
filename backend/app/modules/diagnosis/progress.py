@@ -31,6 +31,7 @@ Reason = Literal[
     "version_changed",
     "rule_changed",
     "rule_applicability_pending",
+    "restored_snapshot",
 ]
 EXECUTION_ROUNDS_KEY = "_execution_rounds_started"
 LOOKUP_TARGETS_KEY = "_lookup_targets"

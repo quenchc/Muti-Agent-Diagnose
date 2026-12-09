@@ -4,6 +4,9 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
 from app.modules.models import cuda
+from app.modules.operations import technical_logs
+
+technical_logs.configure_logging("model")
 
 app = FastAPI(title="CXO 本地模型服务")
 
@@ -26,3 +29,6 @@ def readiness():
         },
         status_code=200 if ready else 503,
     )
+
+
+technical_logs.install_http_logging(app, "model")

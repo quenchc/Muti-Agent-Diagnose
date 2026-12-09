@@ -1,5 +1,5 @@
-import logging
 import os
+from time import perf_counter
 from uuid import uuid4
 
 from fastapi.encoders import jsonable_encoder
@@ -19,12 +19,12 @@ from app.modules.governance.rules_service import evaluate_governance
 from app.modules.identity.errors import IdentityError
 from app.modules.knowledge.source_selection import resolve_project_sources
 from app.modules.models.ledger import PostgresLedger
+from app.modules.operations import maintenance, technical_logs
 from app.modules.resources.models import ReportVersion
 from app.modules.resources.service import publish_report
 
 PARALLEL_DIAGNOSES = 3
 RUNNABLE = ("queued", "running")
-LOG = logging.getLogger(__name__)
 LEDGER_PAUSES = {
     "monthly_budget_exceeded": "monthly_budget",
     "task_budget_exceeded": "task_budget",
@@ -290,12 +290,19 @@ def _finish(execution, result):
 
 
 def _perform(execution):
+    started = perf_counter()
+    failure = None
     try:
         run = execution_for(
             execution.task_id, use_model=bool(os.environ.get("DEEPSEEK_API_KEY")), durable=execution
         )
-        _finish(execution, run.run())
+        _finish(execution, run.run(checkpoint=maintenance.diagnosis_checkpoint))
+    except maintenance.MaintenancePause as exc:
+        # Leave the same task, generation and checkpoints for the normal queue pickup.
+        failure = exc
+        return
     except IdentityError as exc:
+        failure = exc
         with session_scope() as session:
             task = session.get(DiagnosisTask, execution.task_id, with_for_update=True)
             if (
@@ -305,11 +312,12 @@ def _perform(execution):
                 and task.execution_lease == execution.lease
             ):
                 _record_access_change(session, task, exc)
-    except OperationalError:
+    except OperationalError as exc:
         # The durable graph and the database queue can be picked up after a connection failure.
+        failure = exc
         raise
     except Exception as exc:
-        LOG.error("Diagnosis execution ended unexpectedly (%s)", type(exc).__name__)
+        failure = exc
         with session_scope() as session:
             task = session.get(DiagnosisTask, execution.task_id, with_for_update=True)
             if (
@@ -321,15 +329,28 @@ def _perform(execution):
                 progress.append(
                     session, task, progress.Status(state="incomplete", reason="temporary_failure")
                 )
+    finally:
+        technical_logs.log_event(
+            "worker",
+            "operation",
+            phase="diagnosis",
+            task_id=execution.task_id,
+            error=failure,
+            elapsed_ms=round((perf_counter() - started) * 1000),
+        )
 
 
 def run_next() -> bool:
     """Consume one committed diagnosis under a database-wide execution slot."""
-    with session_scope() as lease:
-        if (claim := _claim(lease)) is None:
+    with maintenance.writer("diagnosis:claim") as operation:
+        if operation is None:
             return False
-        _perform(claim)
-        return True
+        with session_scope() as lease:
+            if (claim := _claim(lease)) is None:
+                return False
+            maintenance.label_work(operation, f"diagnosis:{claim.task_id}")
+            _perform(claim)
+            return True
 
 
 def expire_attempts() -> None:

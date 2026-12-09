@@ -53,7 +53,7 @@ export type Intake = {
   conflicts: Conflict[]; attachments: Material[]; attachments_changed: boolean; attachments_outside_scope: boolean;
   messages: string[]; missing: (keyof Card)[];
   batches: { current: Batch | null; selected: Batch | null; options: Batch[]; anomalies: Batch[]; selection_unavailable: boolean } | null;
-  task: Task | null;
+  task: Task | null; submitted: boolean; removed_progress: { from: number; to: number } | null;
 };
 export type Summary = { id: string; goal: string; created_at: string; submitted: boolean };
 

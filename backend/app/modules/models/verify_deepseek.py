@@ -3,6 +3,7 @@ import asyncio
 import getpass
 import os
 import sys
+from contextlib import nullcontext
 from uuid import uuid4
 
 import httpx2
@@ -16,6 +17,7 @@ from app.modules.models.deepseek import (
     ToolOutput,
 )
 from app.modules.models.ledger import MODEL_ID, CallScope, PostgresLedger
+from app.modules.operations.maintenance import require_writer
 
 
 class SampleCode(BaseModel):
@@ -91,7 +93,9 @@ def main() -> int:
         print("DEEPSEEK_API_KEY is required", file=sys.stderr)
         return 2
     try:
-        asyncio.run(_verify(api_key, options.live))
+        guard = require_writer("local:deepseek-verification") if options.live else nullcontext()
+        with guard:
+            asyncio.run(_verify(api_key, options.live))
     except RuntimeError as error:
         print(f"DeepSeek verification failed: {error}", file=sys.stderr)
         return 1

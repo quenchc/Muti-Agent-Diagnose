@@ -3,9 +3,11 @@ import os
 from time import perf_counter
 
 import httpx2
+from psycopg import Error as DatabaseError
 
 from app.modules.models.context_budget import SEPARATOR, TOKENIZER_ID
 from app.modules.models.local_inference import RERANKER
+from app.modules.operations.recovery_state import model_available
 
 
 class RetrievalModelUnavailable(RuntimeError):
@@ -31,6 +33,8 @@ def rerank(query, passages):
     peak = 0
     device = None
     try:
+        if not model_available("rerank"):
+            raise RetrievalModelUnavailable("rerank_unavailable")
         with _client() as client:
             offset = 0
             while offset < len(passages):
@@ -59,7 +63,14 @@ def rerank(query, passages):
                 offset += len(group)
         if not math.isfinite(execution) or execution < 0:
             raise ValueError("Invalid reranker timing")
-    except (httpx2.HTTPError, KeyError, ValueError, TypeError, AttributeError) as error:
+    except (
+        httpx2.HTTPError,
+        DatabaseError,
+        KeyError,
+        ValueError,
+        TypeError,
+        AttributeError,
+    ) as error:
         raise RetrievalModelUnavailable("rerank_unavailable") from error
     return scores, {
         "model": f"BAAI/{RERANKER[0]}@{RERANKER[1]}",
@@ -73,6 +84,8 @@ def rerank(query, passages):
 
 def budget(fragments, max_segments, max_tokens):
     try:
+        if not model_available("context_budget"):
+            raise RetrievalModelUnavailable("budget_unavailable")
         with _client() as client:
             value = _post(
                 client,
@@ -95,7 +108,7 @@ def budget(fragments, max_segments, max_tokens):
             or value["tokenizer"] != TOKENIZER_ID
         ):
             raise ValueError("Unexpected context tokenizer response")
-    except (httpx2.HTTPError, KeyError, TypeError, ValueError) as error:
+    except (httpx2.HTTPError, DatabaseError, KeyError, TypeError, ValueError) as error:
         raise RetrievalModelUnavailable("budget_unavailable") from error
     return {
         "indices": indices,

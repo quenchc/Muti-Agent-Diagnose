@@ -431,11 +431,13 @@ class DiagnosisRun:
                     )
                 return result
 
-    def run(self, *, lookup_budget: int = MAX_LOOKUP_ROUNDS) -> DiagnosisResult:
+    def run(self, *, lookup_budget: int = MAX_LOOKUP_ROUNDS, checkpoint=None) -> DiagnosisResult:
         """Run the initial analysis and spend remaining lookup calls on one gap at a time."""
         if not 0 <= lookup_budget <= MAX_LOOKUP_ROUNDS:
             raise ValueError("补查调用额度须在 0 至 4 之间")
         with self.lock:
+            if checkpoint:
+                checkpoint()
             first = self._run_round(expected=0, initial=True)
             state = LookupState(
                 self.request.card, first, _asset_calls(self.request.card, all_projects=True)
@@ -448,6 +450,8 @@ class DiagnosisRun:
             if gaps and first.status != "paused":
                 stop = "round_limit" if lookup_budget == MAX_LOOKUP_ROUNDS else "budget"
                 for number in range(1, lookup_budget + 1):
+                    if checkpoint:
+                        checkpoint()
                     target = self.lookup_target(number, gaps) if self.lookup_target else gaps[0]
                     if target is None:
                         continue

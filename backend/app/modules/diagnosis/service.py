@@ -4,7 +4,7 @@ from decimal import Decimal
 from uuid import UUID, uuid4
 
 from pydantic import ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from app.modules.assets import batch_store
 from app.modules.diagnosis import attachments, extraction, progress, versioning
@@ -49,16 +49,56 @@ def own_intake(session, actor_id, intake_id, *, write=False):
     intake = session.get(Intake, intake_id, with_for_update=write, populate_existing=write)
     if intake is None or intake.owner_id != actor_id:
         raise not_found()
-    if intake.base_version_id:
-        task = _task_for(session, intake)
-        version_id = task.requirement_version_id if task else intake.base_version_id
+    task = _task_for(session, intake)
+    submitted_version = (
+        task.requirement_version_id if task else _hidden_requirement(session, intake)
+    )
+    if version_id := submitted_version or intake.base_version_id:
         version = session.get(RequirementVersion, version_id)
-        versioning.require_version(session, actor_id, version, write=write and task is None)
+        versioning.require_version(
+            session, actor_id, version, write=write and not submitted_version
+        )
     return intake
 
 
 def _task_for(session, intake):
     return session.scalar(select(DiagnosisTask).where(DiagnosisTask.intake_id == intake.id))
+
+
+def _hidden_requirement(session, intake):
+    return session.scalar(
+        text("""
+            SELECT requirement_version_id FROM diagnosis_task
+            WHERE intake_id = :intake_id AND cleanup_marked_at IS NOT NULL
+            UNION ALL
+            SELECT requirement_version_id FROM retention_diagnosis_gap
+            WHERE intake_id = :intake_id
+            LIMIT 1
+        """),
+        {"intake_id": intake.id},
+    )
+
+
+def _removed_progress(session, actor_id, intake):
+    row = session.execute(
+        text("""
+            SELECT requirement_version_id, last_sequence
+            FROM retention_diagnosis_gap WHERE intake_id = :id
+        """),
+        {"id": intake.id},
+    ).first()
+    if row is None:
+        return None
+    version = session.get(RequirementVersion, row.requirement_version_id)
+    if version is None:
+        return None
+    try:
+        access.require_read(session, actor_id, access.scope_for(session, version))
+    except IdentityError as error:
+        if error.status != 404:
+            raise
+        return None
+    return {"from": 1, "to": row.last_sequence} if row.last_sequence else None
 
 
 def _check_revision(intake, revision):
@@ -69,7 +109,7 @@ def _check_revision(intake, revision):
 def _editable(session, actor_id, intake_id, revision):
     intake = own_intake(session, actor_id, intake_id, write=True)
     _check_revision(intake, revision)
-    if _task_for(session, intake):
+    if _task_for(session, intake) or _hidden_requirement(session, intake):
         raise IdentityError("already_submitted", "需求已确认，请从任务查看固定版本", 409)
     return intake
 
@@ -406,6 +446,8 @@ def submit(session, actor_id, intake_id, revision):
             raise IdentityError("already_submitted", "此需求卡已有确认任务", 409)
         task_view(session, actor_id, task)
         return intake
+    if _hidden_requirement(session, intake):
+        raise IdentityError("already_submitted", "此需求卡已有确认任务", 409)
     _check_revision(intake, revision)
     if (
         base
@@ -496,6 +538,8 @@ def detail(session, actor_id, intake, include_anomalies=False):
         "batches": batches,
         "missing": _missing(card, _chosen(batches)),
         "task": task_view(session, actor_id, task) if task else None,
+        "submitted": task is not None or _hidden_requirement(session, intake) is not None,
+        "removed_progress": None if task else _removed_progress(session, actor_id, intake),
     }
 
 
@@ -509,8 +553,10 @@ def list_intakes(session, actor_id):
     ).all()
     results = []
     for intake, task in rows:
-        if intake.base_version_id:
-            version_id = task.requirement_version_id if task else intake.base_version_id
+        submitted_version = (
+            task.requirement_version_id if task else _hidden_requirement(session, intake)
+        )
+        if version_id := submitted_version or intake.base_version_id:
             version = session.get(RequirementVersion, version_id)
             try:
                 versioning.require_version(session, actor_id, version)
@@ -523,7 +569,7 @@ def list_intakes(session, actor_id):
                 "id": intake.id,
                 "goal": _snapshot(session, intake)[0].goal,
                 "created_at": intake.created_at,
-                "submitted": task is not None,
+                "submitted": submitted_version is not None,
             }
         )
     return results
@@ -572,6 +618,12 @@ def _queue_again(task):
     task.execution_generation += 1
 
 
+def _confirm_restored_task(session, task):
+    from app.modules.operations.recovery_state import confirm_task
+
+    return confirm_task(session, task)
+
+
 def cancel(session, actor_id, task_id):
     task = task_by_id(session, task_id, write=True)
     task_view(session, actor_id, task)
@@ -605,7 +657,10 @@ def resume(session, actor_id, task_id):
         ):
             progress.record(session, task.id, progress.Status(state="paused", reason=blocked))
             return task
-    _queue_again(task)
+    if _confirm_restored_task(session, task):
+        task.queued_at = func.clock_timestamp()
+    else:
+        _queue_again(task)
     progress.append(session, task, progress.Status(state="queued"))
     return task
 
@@ -619,6 +674,9 @@ def reply(session, actor_id, task_id, data):
         return task
     if task.state != "awaiting_clarification" or current["reply"] is not None:
         raise IdentityError("task_state_changed", "当前澄清已回复或不可回复", 409)
+    if _confirm_restored_task(session, task):
+        # A reply changes the inputs, while previous call identities remain in the ledger.
+        task.execution_lease = None
     task.clarifications = [*task.clarifications[:-1], current | {"reply": data.text}]
     _queue_again(task)
     progress.append(

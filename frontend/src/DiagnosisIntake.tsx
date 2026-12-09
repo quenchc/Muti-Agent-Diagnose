@@ -88,7 +88,7 @@ function IntakeEditor({ id, accountId, options, onQuestion, onSubmitted, onFollo
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const fresh = resource.data;
-  const draft = fresh && (!saved || (fresh.revision >= saved.revision && (!saved.task || fresh.task))) ? fresh : saved;
+  const draft = fresh && (!saved || (fresh.revision >= saved.revision && (!saved.task || fresh.submitted))) ? fresh : saved;
   const card = draft && { ...draft.card, ...changes };
   const dirty = Object.keys(changes).length > 0;
 
@@ -128,6 +128,9 @@ function IntakeEditor({ id, accountId, options, onQuestion, onSubmitted, onFollo
   if (!draft || !card) return <Loading />;
   if (draft.task) return <TaskPanel task={draft.task} accountId={accountId} intake={draft}
     onQuestion={onQuestion} onFollowUp={onFollowUp} />;
+  if (draft.submitted) return draft.removed_progress
+    ? <RemovedProgress gaps={[draft.removed_progress]} />
+    : <Alert type="info" showIcon title="已提交，历史诊断当前不可查看" />;
   const projectOptions = options.projects.map(({ code, name }) => ({ value: code, label: name }));
   const scopeIncludes = (code: string) => !card.project_codes.length || card.project_codes.includes(code);
   const customerOptions = [...new Set(options.projects.map(({ customer_code }) => customer_code).filter((code): code is string => !!code))]
@@ -304,6 +307,11 @@ function PeriodEditor({ period, update }: { period: Period | null; update: (valu
 
 type TaskOperation = LifecycleAction | 'reply' | 'ruleClarify' | 'followUp';
 
+function RemovedProgress({ gaps }: { gaps: { from: number; to: number }[] }) {
+  return <Alert type="info" showIcon title="历史诊断进度已清理"
+    description={gaps.map(({ from, to }) => from === to ? String(from) : `${from}–${to}`).join('、')} />;
+}
+
 function TaskPanel({ task, intake, accountId, onQuestion, onFollowUp }: {
   task: Task; intake: Intake; accountId: string; onQuestion: (id?: string) => void; onFollowUp: (id: string) => void;
 }) {
@@ -380,6 +388,7 @@ function TaskPanel({ task, intake, accountId, onQuestion, onFollowUp }: {
   if (stream.connection === 'denied') {
     return <LoadFailure error="当前账号已无法读取任务进度" onRetry={stream.reconnect} />;
   }
+  if (stream.connection === 'removed') return <RemovedProgress gaps={stream.gaps} />;
   const conversation = <DiagnosisConversation messages={intake.messages} clarifications={current.clarifications}>
     {current.state === 'awaiting_clarification' && current.clarification?.reply === null &&
       <div className="diagnosis-reply" aria-label="诊断澄清">

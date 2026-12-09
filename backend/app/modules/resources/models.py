@@ -5,7 +5,7 @@ from sqlalchemy import ARRAY, BigInteger, DateTime, ForeignKey, String, Text, Uu
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.database import Base
+from app.database import Base, CleanupMarked
 
 KNOWLEDGE_VISIBILITY = "knowledge"
 
@@ -17,7 +17,7 @@ class Requirement(Base):
     owner_id: Mapped[UUID] = mapped_column(ForeignKey("account.id"))
 
 
-class RequirementVersion(Base):
+class RequirementVersion(CleanupMarked, Base):
     __tablename__ = "requirement_version"
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
@@ -61,7 +61,7 @@ class Document(Base):
     project_code: Mapped[str] = mapped_column(ForeignKey("project.code"))
 
 
-class DocumentVersion(Base):
+class DocumentVersion(CleanupMarked, Base):
     __tablename__ = "document_version"
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
@@ -93,7 +93,7 @@ class Report(Base):
     requirement_id: Mapped[UUID] = mapped_column(ForeignKey("requirement.id"))
 
 
-class ReportVersion(Base):
+class ReportVersion(CleanupMarked, Base):
     __tablename__ = "report_version"
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)

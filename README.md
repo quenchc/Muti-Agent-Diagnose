@@ -24,9 +24,10 @@ Windows 使用 Docker Desktop 的 WSL2 Linux 引擎。以下启动和维护命�
 ```bash
 export CXO_DATA_DIR="$PWD/.runtime/data"
 export CXO_BACKUP_DIR="$PWD/.runtime/backups"
+export CXO_TECH_LOG_DIR="$PWD/.runtime/logs/technical"
 export CXO_MODEL_CACHE="$PWD/.runtime/cache/models"
 export CXO_MODELS=1
-install -d -m 0700 "$CXO_DATA_DIR" "$CXO_BACKUP_DIR" "$CXO_MODEL_CACHE"
+install -d -m 0700 "$CXO_DATA_DIR" "$CXO_BACKUP_DIR" "$CXO_TECH_LOG_DIR" "$CXO_MODEL_CACHE"
 test -e deploy/.env || (umask 077; printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 24)" > deploy/.env)
 
 bash tools/maint/compose.sh build api model-svc
@@ -43,7 +44,77 @@ API 绑定到 `127.0.0.1:8000`，可在 `deploy/.env` 中设置 `CXO_API_PORT`�
 
 PostgreSQL 和 Redis 使用 Compose 命名卷，Redis 开启 AOF。API 和 Worker 以当前 WSL 用户的 UID/GID 运行，共享 `CXO_DATA_DIR` 文件挂载。启动入口会解析符号链接并拒绝相同或嵌套的数据与备份目录。
 
-用 `bash tools/maint/compose.sh down` 停止服务并保留数据。换终端后，启动和维护前恢复首次部署的 `CXO_DATA_DIR`、`CXO_BACKUP_DIR`、`CXO_MODEL_CACHE` 和 `CXO_MODELS`，并使用建库时设置的数据库密码。CPU 部署同时重新导出 `CXO_GPU=0`。
+用 `bash tools/maint/compose.sh down` 停止服务并保留数据。换终端后，启动和维护前恢复首次部署的 `CXO_DATA_DIR`、`CXO_BACKUP_DIR`、`CXO_TECH_LOG_DIR`、`CXO_MODEL_CACHE` 和 `CXO_MODELS`，并使用建库时设置的数据库密码。CPU 部署同时重新导出 `CXO_GPU=0`。
+
+### 存储与清理
+
+管理员在工作台「存储与清理」查看记录数量、存储占用和关联影响。对需求版本、资料版本、报告版本或已结束诊断先预览并标记，记录随即在普通业务入口隐藏。七天内可以撤销，七天后须再次预览并确认物理删除。仍被报告、审核、评测等记录引用的版本受保护。标记、撤销与确认均写入审计。
+
+开发评测明细默认长期保留。管理员可以查看逐例历史明细，并在批次结束且无待复核或待对账时预览并手动清理正文。历史分数、有效性、案例版本和分组汇总继续保留。正式独立验收的明细继续随验收记录保存。
+
+技术运行日志独立存放在 `CXO_TECH_LOG_DIR`，与数据、备份、恢复和模型目录互相隔离。请先创建可写目录。日志只记录执行元数据，Worker 每小时清理到期记录，默认保留 30 天。可在启动前导出 `CXO_TECH_LOG_RETENTION_DAYS` 调整期限，也可运行 `bash tools/maint/cxo-maint prune-logs` 立即按当前期限清理。技术日志清理只访问日志库。未访问七天的 PDF 缓存由后台清理，仍有引用的文件继续保留。
+
+### 本机加密备份
+
+API 与 Worker 都升级到支持维护门禁的版本后，在同一 WSL2 部署目录使用以下命令。
+
+```bash
+bash tools/maint/compose.sh build maintenance
+bash tools/maint/cxo-maint status
+bash tools/maint/cxo-maint backup --hint '维护者密码管理器条目名'
+bash tools/maint/cxo-maint list
+bash tools/maint/cxo-maint verify <列表中的文件名>
+bash tools/maint/cxo-maint clean <待清理的文件名>
+```
+
+- 备份前核对终端显示的数据库、数据目录和备份目录。备份目录默认是 `/srv/cxo-diag/backups`。它须与数据目录分开且互不嵌套，可用空间须达到预计归档大小的 1.5 倍。
+- `backup` 与 `verify` 在终端无回显地读取独立备份口令。口令由维护者保存在个人密码管理器或离线介质。`--hint` 填提示名，它随受保护的清单保存。
+- `backup` 等待在途业务写入结束，并在诊断轮次之间暂停调度。T-39 等待时限已于 2026-12-09 经用户确认定版为 **600 秒**，单次可用 `--wait-seconds` 调整，或设置 `CXO_MAINT_WAIT_SECONDS`。超时时终端列出阻塞工作，业务入口随即开放。等待补充、费用超限等状态继续按原规则处理。
+- `list` 显示创建时间、大小与归档校验状态。`verify` 解密并逐项校验数据库导出和业务文件的 SHA-256。恢复切换还需要在独立数据库和文件目录中验证数据、版本关联与权限。
+- 加密的 `.tar.age` 文件可以手动复制到外部存储，也可以复制回本机备份目录后重新运行 `verify`。默认保留所有副本。`clean` 先展示所选文件，仅在终端输入 `DELETE` 后删除。
+
+### 独立恢复与切换
+
+先安装已包含 B2 门禁的 API、Worker 和维护镜像。沿用当前部署的 Compose 项目名与 D 盘目录配置，在 WSL Bash 中执行。为还原数据预备一个与当前数据和备份目录互不嵌套的空目录。
+
+```bash
+bash tools/maint/compose.sh build api maintenance
+bash tools/maint/compose.sh up -d --wait api worker
+install -d -m 0700 "$PWD/.runtime/data-recovered"
+bash tools/maint/cxo-maint restore <归档文件名> cxo_recovered "$PWD/.runtime/data-recovered"
+bash tools/maint/cxo-maint validate-restore cxo_recovered "$PWD/.runtime/data-recovered"
+bash tools/maint/cxo-maint switch cxo_recovered "$PWD/.runtime/data-recovered"
+bash tools/maint/cxo-maint status
+```
+
+`restore` 在独立数据库和私有暂存目录中校验归档、全量文件、版本关联、向量索引和抽样报告访问。操作结束后，`switch` 再次核对文件与数据库，要求输入 `SWITCH`，然后等待当前事务结束、变更部署指向并重启 API 与 Worker。旧库和旧目录标记为退役并保留。
+
+切换完成后，先按现行依据核对访问。复核者使用退役前有效的管理员账号和密码，确认指定账号 ID。每次仅开放这些账号仍有证据支持的项目、字段及报告共享，复核者须由另一管理员复核本人。浏览器旧会话已失效。
+
+```bash
+bash tools/maint/cxo-maint review-access --reviewer <管理员账号> \
+  --account <待复核账号ID> --reason '现行授权依据编号'
+bash tools/maint/cxo-maint reconcile /mnt/d/<费用核对记录路径>.json
+bash tools/maint/cxo-maint models
+```
+
+费用核对的 JSON 使用 `reference` 标明平台账单或用量依据。`months` 按上海时区的 `YYYY-MM` 提供每个受影响月的 `billed`（实际已计入金额）、`available`（已验证的平台余额）和 `reserved`（仍待核对的本机预留），金额使用十进制字符串。可选的 `settlements` 通过 `call_id`、`attempt`、`actual`、`provider_response_id` 登记有据的迟到回执。范围包括快照月到当前月，以及有变更或未结预留的更早月份。输入 `RECONCILE` 后写入核对结果。外部模型密钥由维护者从独立保管处重新配置，计费入口仍由对账状态和已核对余额控制。
+
+如以下示例，平台账单的标记和金额须替换为实际证据。
+
+```json
+{
+  "reference": "provider-statement-example",
+  "months": {
+    "2026-12": {"billed": "4.23", "available": "195.77", "reserved": "0.25"}
+  },
+  "settlements": []
+}
+```
+
+`models` 核对本机缓存的固定版本和 SHA-256，显示向量索引、重排、证据计数及 PDF/OCR 中尚待补齐或重新校验的功能。恢复前已经等待澄清或因额度暂停的诊断保留原状态。先前在执行或排队的任务进入待人工确认，继续前核对输入、已有结果和请求回执。
+
+切换后的 24 小时内可运行 `bash tools/maint/cxo-maint rollback`，核对目录与库名后输入 `ROLLBACK`。如果恢复环境已经开放访问或计费，回退会对相应授权与费用重新施加复核保护。切换被中断时，`bash tools/maint/cxo-maint recover-switch` 可按未完成记录返回此前部署。退役数据保留，后续清理由维护者确认。
 
 ### 数据库维护
 
@@ -61,7 +132,7 @@ bash tools/maint/compose.sh run --rm --no-deps api python -m app.modules.operati
 bash tools/maint/compose.sh up --wait --wait-timeout 120
 ```
 
-`status` 在待升级时返回 1。只有 `upgrade` 和随后一次 `status` 均返回 0 才继续启动业务。升级失败会回滚事务，诊断会输出到终端。升级命令保留一次性容器，可用 `bash tools/maint/compose.sh ps -a` 查找容器名，再用 `docker logs <容器名>` 查看失败原因。再次运行 `upgrade` 会先核对版本，同版本检查不写入。
+`status` 在待升级时返回 1。只有 `upgrade` 和随后一次 `status` 均返回 0 才继续启动业务。升级失败会回滚事务，并在当前终端显示失败原因。再次运行 `upgrade` 会先核对版本，同版本检查不写入。
 
 新增结构和回填通过独立的 Alembic 修订交付。在 `backend/` 执行 `uv run --locked alembic revision -m "修订说明"` 建立脚本，逐次审阅 DDL、数据回填及旧库验证。常规服务读写使用 `app.database.session_scope()` 包住一项业务操作，正常退出提交，异常回滚。复杂检索或统计使用单独审阅的绑定参数 SQL，在同一事务内施加服务层权限过滤。
 
@@ -147,7 +218,8 @@ INSERT INTO model_price (
 export CXO_MODEL_CACHE="$PWD/.runtime/cache/models"
 export CXO_DATA_DIR="$PWD/.runtime/data"
 export CXO_BACKUP_DIR="$PWD/.runtime/backups"
-mkdir -p "$CXO_MODEL_CACHE" "$CXO_DATA_DIR" "$CXO_BACKUP_DIR"
+export CXO_TECH_LOG_DIR="$PWD/.runtime/logs/technical"
+mkdir -p "$CXO_MODEL_CACHE" "$CXO_DATA_DIR" "$CXO_BACKUP_DIR" "$CXO_TECH_LOG_DIR"
 export CXO_MODELS=1
 bash tools/maint/compose.sh up --build --wait model-svc
 bash tools/maint/compose.sh exec -T model-svc python -m app.modules.models.benchmark \
