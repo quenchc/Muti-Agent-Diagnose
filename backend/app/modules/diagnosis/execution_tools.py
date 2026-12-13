@@ -56,7 +56,10 @@ def unavailable(status, message, *, retryable=False):
     return ToolResult(status=status, scope=ToolScope(), limitations=[message], retryable=retryable)
 
 
-def knowledge(session, actor_id, request, manifest, call: KnowledgeCall, *, target=None):
+def knowledge(
+    session, actor_id, request, manifest, call: KnowledgeCall, *, target=None, corpus_id=None
+):
+    options = {"corpus_id": corpus_id} if corpus_id is not None else {}
     result = pipeline.execute(
         session,
         actor_id,
@@ -65,6 +68,7 @@ def knowledge(session, actor_id, request, manifest, call: KnowledgeCall, *, targ
             project_codes=[target.scope.project_code] if target else request.card.project_codes,
             system_code=target.candidate if target else None,
         ),
+        **options,
     )
     state = result["state"]
     if state == "scope_changed":
@@ -93,6 +97,7 @@ def knowledge(session, actor_id, request, manifest, call: KnowledgeCall, *, targ
             {
                 "state": state,
                 "options": result["options"],
+                **({"evaluation_trace": result["trace"]} if "trace" in result else {}),
                 "passages": [
                     {
                         "project_code": row["project_code"],
@@ -299,6 +304,7 @@ def execute_tool(
     *,
     target=None,
     retrieved_only=False,
+    corpus_id=None,
 ):
     registered = TOOLS[call.tool]
     card = request.card
@@ -332,8 +338,9 @@ def execute_tool(
     try:
         with session.begin_nested():
             args = (session, actor_id, request, manifest, call)
+            options = {"corpus_id": corpus_id} if corpus_id is not None else {}
             result = (
-                knowledge(*args, target=target)
+                knowledge(*args, target=target, **options)
                 if isinstance(call, KnowledgeCall)
                 else registered.execute(*args)
             )
@@ -342,6 +349,7 @@ def execute_tool(
                 and isinstance(call, KnowledgeCall)
                 and result.status != "forbidden"
             ):
+                evaluation_inputs = []
                 candidates = collect_candidates(
                     session,
                     actor_id,
@@ -349,7 +357,10 @@ def execute_tool(
                     result.data.get("passages", []),
                     target=target,
                     retrieved_only=retrieved_only,
+                    input_capture=evaluation_inputs,
+                    **options,
                 )
+                result.data["evaluation_inputs"] = to_jsonable_python(evaluation_inputs)
                 result.data["candidate_sources"] = [
                     source.model_dump(mode="json") for source in candidates
                 ]
@@ -376,7 +387,17 @@ def execute_tool(
                 and result.status != "forbidden"
             ):
                 hits = [ref for ref in result.evidence_refs if isinstance(ref, ClauseRef)]
-                policies = collect_policies(session, actor_id, card, hits, target=target)
+                evaluation_inputs = []
+                policies = collect_policies(
+                    session,
+                    actor_id,
+                    card,
+                    hits,
+                    target=target,
+                    input_capture=evaluation_inputs,
+                    **options,
+                )
+                result.data["evaluation_inputs"] = to_jsonable_python(evaluation_inputs)
                 result.data["policies"] = [policy.model_dump(mode="json") for policy in policies]
                 refs = {(ref.version_id, ref.region_id) for ref in result.evidence_refs}
                 refs.update(

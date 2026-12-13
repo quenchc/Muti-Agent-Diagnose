@@ -1,6 +1,7 @@
 import { Avatar, Button, Empty, Tag } from 'antd';
 import { lazy, Suspense, useState } from 'react';
 import { Brand, ServiceStatus } from './Auth';
+import { request } from './api';
 import type { Account } from './api';
 import { api } from './api';
 import { budgetApi } from './budget-api';
@@ -25,9 +26,11 @@ const RiskReviewRulesPage = lazy(() => import('./RiskReviewRules').then((module)
 const ReviewsPage = lazy(() => import('./Reviews').then((module) => ({ default: module.ReviewsPage })));
 const WorkCalendarPage = lazy(() => import('./WorkCalendar').then((module) => ({ default: module.WorkCalendarPage })));
 const Retention = lazy(() => import('./Retention'));
+const EvaluationQueue = lazy(() => import('./EvaluationQueue'));
+const evaluationAccess = (signal: AbortSignal) => request<{ visible: boolean }>('/evaluation/access', { signal });
 
 const views = { projects: '我的项目', qa: '通用问答', diagnosis: '正式诊断', reports: '诊断报告', reviews: '人工审核', assets: '资产预览', requirements: '需求卡', accounts: '账号管理', catalog: '项目管理', grants: '授权管理', quality: '质量规则', knowledge: '知识资料', sourceRules: '来源规则', governanceRules: '风险与审核规则', workCalendar: '工作日历', budget: '预算管理', retention: '存储与清理' } as const;
-type View = keyof typeof views;
+type View = keyof typeof views | 'evaluation';
 const noBudgetAccess = async () => null;
 const noGovernanceAccess = async () => null;
 const noCalendarAccess = async () => null;
@@ -42,6 +45,7 @@ export function Workbench({ account, onLogout, loggingOut }: {
   const [selectedIntake, setSelectedIntake] = useState<string>();
   const [qaSession, setQaSession] = useState<string>();
   const isAdmin = account.roles.includes('admin');
+  const { data: queue } = useResource(evaluationAccess, 30_000, true);
   const { data: budgetAccess } = useResource(isAdmin ? budgetApi.access : noBudgetAccess, isAdmin ? 30_000 : undefined, true);
   const canAccessBudget = isAdmin && Boolean(budgetAccess?.manage_budget || budgetAccess?.raise_task_limit);
   const { data: governanceAccess } = useResource(isAdmin ? governanceApi.access : noGovernanceAccess, isAdmin ? 30_000 : undefined, true);
@@ -56,7 +60,7 @@ export function Workbench({ account, onLogout, loggingOut }: {
 
   function navItem(page: View) {
     return <button type="button" aria-current={view === page ? 'page' : undefined} onClick={() => setView(page)}>
-      {views[page]}
+      {page === 'evaluation' ? '评测任务' : views[page]}
     </button>;
   }
 
@@ -72,13 +76,14 @@ export function Workbench({ account, onLogout, loggingOut }: {
     <aside className="workbench-sidebar">
       <nav className="workbench-nav" aria-label="工作台导航">
         {navItem('projects')}{navItem('qa')}{navItem('diagnosis')}{navItem('reports')}{navItem('reviews')}{navItem('assets')}{navItem('requirements')}
+        {queue?.visible && navItem('evaluation')}
         {isAdmin && <div className="admin-nav">{navItem('accounts')}{navItem('catalog')}{navItem('grants')}{navItem('quality')}{navItem('knowledge')}{navItem('sourceRules')}{canAccessGovernance && navItem('governanceRules')}{canAccessCalendar && navItem('workCalendar')}{canAccessBudget && navItem('budget')}{navItem('retention')}</div>}
       </nav>
       <ServiceStatus />
     </aside>
     <main className="workbench-content">
       <Suspense fallback={<Loading />}>
-        {view === 'qa' ? <QuestionAnswering accountId={account.id} initialSessionId={qaSession} onDiagnose={(id, sessionId) => {
+        {view === 'evaluation' ? <EvaluationQueue accountId={account.id} /> : view === 'qa' ? <QuestionAnswering accountId={account.id} initialSessionId={qaSession} onDiagnose={(id, sessionId) => {
           setSelectedIntake(id);
           setQaSession(sessionId);
           setView('diagnosis');

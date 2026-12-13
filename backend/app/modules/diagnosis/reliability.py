@@ -27,6 +27,7 @@ from app.modules.knowledge.source_selection import (
     project_attributes,
     statement_scope,
 )
+from app.modules.qa.models import QuestionSession
 from app.modules.resources.models import RequirementVersion
 
 TOOL_BACKOFF = (2, 8)
@@ -38,7 +39,7 @@ def _fingerprint(value) -> str:
     ).hexdigest()
 
 
-def _knowledge_inputs(session, actor, projects):
+def _knowledge_inputs(session, actor, projects, corpus_id=None):
     day = session.scalar(select(cast(func.timezone("Asia/Shanghai", func.now()), Date)))
     meta_by_project = project_attributes(session, projects)
     rules = list(session.scalars(select(SourceRule).where(SourceRule.published_at.is_not(None))))
@@ -61,7 +62,7 @@ def _knowledge_inputs(session, actor, projects):
         ]
         for topic in topics
     }
-    scope = published_scope(actor).subquery()
+    scope = published_scope(actor, corpus_id=corpus_id).subquery()
     clauses = [
         tuple(row)
         for row in session.execute(
@@ -127,7 +128,7 @@ def _knowledge_inputs(session, actor, projects):
                 .order_by(KnowledgeTerm.id)
             )
         )
-    statements = statement_scope(actor)
+    statements = statement_scope(actor, corpus_id=corpus_id)
     topic_rows = session.execute(
         statements.with_only_columns(
             SourceStatement.topic,
@@ -208,6 +209,14 @@ def authority(session, task):
     return actor, version
 
 
+def evaluation_corpus_id(session, task):
+    return session.scalar(
+        select(QuestionSession.evaluation_corpus_id)
+        .join(Intake, Intake.qa_session_id == QuestionSession.id)
+        .where(Intake.id == task.intake_id)
+    )
+
+
 def capture_inputs(session, actor, version, task):
     projects = sorted(version.project_codes)
     card = versioning.card_for(version)
@@ -216,7 +225,12 @@ def capture_inputs(session, actor, version, task):
         if version.data_batch_id
         else None
     )
-    knowledge = _knowledge_inputs(session, actor, projects)
+    corpus_id = evaluation_corpus_id(session, task)
+    if corpus_id is not None:
+        from app.modules.evaluation.corpus import require_replayable
+
+        require_replayable(session, actor, corpus_id, projects)
+    knowledge = _knowledge_inputs(session, actor, projects, corpus_id)
     assets = _asset_inputs(session, actor, projects, manifest, card)
     return {
         "solutions": knowledge["capability"],

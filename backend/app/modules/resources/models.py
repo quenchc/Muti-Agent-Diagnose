@@ -103,6 +103,7 @@ class ReportVersion(CleanupMarked, Base):
     sections: Mapped[dict] = mapped_column(JSONB)
     data_batch_fields: Mapped[dict] = mapped_column(JSONB, server_default="{}")
     diagnosis_status: Mapped[str] = mapped_column(Text)
+    evaluation_capture: Mapped[dict | None] = mapped_column(JSONB)
     pdf_digest: Mapped[str | None] = mapped_column(ForeignKey("file_blob.digest"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

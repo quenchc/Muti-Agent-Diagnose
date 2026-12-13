@@ -433,3 +433,23 @@ uv run --directory backend --locked --offline python -m tools.m04_b4_eval $revie
 ```
 
 新批次使用空目录执行 `generate`。逐题核对问题、参考答案、必要事实、证据版本与语言及可见范围，修订后执行 `review <题号> --reviewer <人工复核人> --decision approve --note <复核依据>`，有问题的题可记录 `reject`。题目变更会使旧签核失效。对应分组全部签核后，`freeze <development|acceptance> <输出文件>` 固定题目、源文档、版本摘要和复核记录。当前 180 题已完成签核并冻结至 `CXO_RUN_DIR/results/m04-b4/frozen-development.json` 与 `frozen-acceptance.json`，验收集参考答案仅供评测人使用；D04 项目适用性及后续跨模块联验清单见 [M04-B4 验收记录](design-docs/batch-reports/m04-b4.md)。
+
+## 自建指标评测系统（M10）
+
+评测模块基于 FR-13 v1.1 自建证据链指标体系（评分版本 `m10-c2-v1`，完整覆盖门槛指标 `E1`、`E4`、`C1`、`C2`、`F1`、`F2`、`R1`、`R2`、`R3`、`R4`、`B1` 及诊断指标 `E2`、`F3`、`F4`、`R5`、`B2`–`B4`），数据库迁移至 `0031_evaluation_gates`。
+
+Windows 宿主机运行以下命令前，在项目根目录点源加载 `tools/maint/use-d-workspace.ps1`，再进入 `backend/` 使用 `.venv\Scripts\python.exe` 执行，评测数据与产物保存在 `CXO_RUN_DIR`（保留集及终审记录须存放在应用容器挂载与备份目录之外）。
+
+1. **基准制作与冻结（`tools.m10_b2`）**：
+   - `seed` 生成问答开发 120／验收 60、诊断开发 40／验收 30 候选题，`material` 导出待发布资料与版本映射模板。
+   - `draft` 使用 2–3 家非 DeepSeek 模型独立起草，`review-template` 与 `record-review` 完成人工终审登记。
+   - `snapshot` 建立业务库逻辑快照，`freeze` 校验规模、终审与已发布资料后冻结基准版本，`export-inputs` 仅导出被测输入包。
+2. **评测批次登记与执行（`tools.m10_b4` + 工作台「评测任务」）**：
+   - `python -m tools.m10_b4 prepare --actor <账号UUID> --release <冻结目录> --system-version <版本> --commit <完整提交哈希> --sources <映射JSON> --spending-limit <批次上限元>` 登记评测计划。
+   - 配置 `DEEPSEEK_API_KEY` 后运行 `python -m tools.m10_b4 worker --release <冻结目录>` 启动串行评分工作进程（全机 1 执行 + 3 等待，批内串行）。
+   - 发起人在工作台「评测任务」预览费用并启动批次，结束后可查看分组结果、版本对比、只读共享及单指标补评。
+3. **两步校准、交叉判定与 T-29 门槛冻结（`tools.m10_b8` + 工作台「校准 / 复核」）**：
+   - 发起人在已结束的开发批次点击「校准」，完成首轮至少 30 条问答与 5 份诊断的两步盲审（先提交判断依据再查看自动分数）。
+   - 运行 `python -m tools.m10_b8 cross --actor <账号UUID> --batch <开发批次UUID> --input <非DeepSeek供应商JSON>` 写入第二评审模型交叉判定。
+   - 在校准对照页核对共用/分组候选门槛、人工一致率与盲点，由用户确认并冻结正式门槛版本（T-29）。
+   - 独立验收批次须绑定已冻结门槛与系统版本提交哈希，并通过 `python -m tools.m10_b8 controls --actor <账号UUID> --batch <验收批次UUID> --input <JUnit XML>` 导入同版本的权限、撤权与审核确定性控制测试结果后，方可出具最终结论。

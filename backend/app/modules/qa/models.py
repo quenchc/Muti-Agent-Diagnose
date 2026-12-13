@@ -6,6 +6,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
+from app.modules.evaluation.models import Corpus
 
 
 class QuestionSession(Base):
@@ -17,6 +18,7 @@ class QuestionSession(Base):
     preference: Mapped[str] = mapped_column(Text, default="default")
     focus_project: Mapped[str | None] = mapped_column(Text)
     focus_system: Mapped[str | None] = mapped_column(Text)
+    evaluation_corpus_id: Mapped[UUID | None] = mapped_column(ForeignKey(Corpus.id))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -45,3 +47,4 @@ class Attempt(Base):
     options: Mapped[list[dict]] = mapped_column(JSONB, default=list)
     answer: Mapped[str | None] = mapped_column(Text)
     citations: Mapped[list[int]] = mapped_column(ARRAY(Integer), default=list)
+    evaluation_capture: Mapped[dict | None] = mapped_column(JSONB)

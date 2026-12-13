@@ -15,10 +15,10 @@ from app.modules.models.context_budget import TOKENIZER_ID
 from app.modules.models.local_inference import BGE, RERANKER
 
 
-def fingerprint(session, actor_id, query):
+def fingerprint(session, actor_id, query, *, corpus_id=None):
     projects = query.project_codes
     grants = project_scope(actor_id)
-    scope = published_scope(actor_id)
+    scope = published_scope(actor_id, corpus_id=corpus_id)
     if projects:
         grants = grants.where(grants.selected_columns.project_code.in_(projects))
         scope = scope.where(scope.selected_columns.project_code.in_(projects))
@@ -57,6 +57,7 @@ def fingerprint(session, actor_id, query):
     )
     snapshot = (
         query.model_dump(),
+        corpus_id,
         permissions,
         [tuple(row) for row in rows],
         INDEX_SETTINGS,
@@ -70,11 +71,11 @@ def fingerprint(session, actor_id, query):
     return hashlib.sha256(encoded).hexdigest()
 
 
-def available_sources(session, actor_id, sources):
+def available_sources(session, actor_id, sources, *, corpus_id=None):
     keys = {(UUID(source["version_id"]), source["region_id"]) for source in sources}
     if not keys:
         return {}
-    scope = published_scope(actor_id, current=False).subquery()
+    scope = published_scope(actor_id, current=False, corpus_id=corpus_id).subquery()
     current = {
         (row.version_id, row.id): row.text
         for row in session.execute(
@@ -93,7 +94,7 @@ def available_sources(session, actor_id, sources):
     }
 
 
-def clarification_options(session, actor_id, query, stored):
+def clarification_options(session, actor_id, query, stored, *, corpus_id=None):
     if not stored:
         return []
     options = resolve(
@@ -104,5 +105,6 @@ def clarification_options(session, actor_id, query, stored):
         system_code=query.system_code,
         context_system_code=query.context_system_code,
         context_project_code=query.context_project_code,
+        corpus_id=corpus_id,
     ).options
     return [option for option in stored if option in options]

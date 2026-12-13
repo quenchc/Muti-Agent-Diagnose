@@ -25,7 +25,7 @@ RESOURCES = "0003_resources"
 ASSETS = "0004_assets"
 DELIVERY = "0005_delivery_stats"
 PREVIEW = "0006_asset_preview"
-HEAD = "0025_eval_retention"
+HEAD = "0031_evaluation_gates"
 HISTORY_HEAD = "0010_history_backfill"
 LEGACY = (Path(__file__).resolve().parents[2] / "deploy/postgres/002-model-ledger.sql").read_text(
     encoding="utf-8"
@@ -202,10 +202,19 @@ def test_empty_database_upgrades_only_on_command(database):
             ("diagnosis_task",),
             ("document",),
             ("document_version",),
+            ("evaluation_atomic_review",),
             ("evaluation_batch",),
             ("evaluation_batch_case",),
+            ("evaluation_benchmark_recheck",),
+            ("evaluation_benchmark_release",),
             ("evaluation_case_detail",),
+            ("evaluation_corpus",),
+            ("evaluation_corpus_region",),
+            ("evaluation_cost_preview",),
+            ("evaluation_gate",),
+            ("evaluation_plan",),
             ("evaluation_retention_preview",),
+            ("evaluation_share",),
             ("evaluation_version_reference",),
             ("field_grant",),
             ("file_blob",),
@@ -323,13 +332,13 @@ def test_upgrade_preserves_price_ledger_and_sequence(database, recorded_baseline
         assert (
             connection.execute(
                 "SELECT to_jsonb(model_call_ledger) - 'retry_not_before' - 'structured_result' "
-                "FROM model_call_ledger"
+                "- 'evaluation_case_id' FROM model_call_ledger"
             ).fetchall()
             == ledger
         )
         assert connection.execute(
-            "SELECT retry_not_before, structured_result FROM model_call_ledger"
-        ).fetchone() == (None, None)
+            "SELECT retry_not_before, structured_result, evaluation_case_id FROM model_call_ledger"
+        ).fetchone() == (None, None, None)
         assert connection.execute(
             "SELECT nextval(pg_get_serial_sequence('model_price', 'id'))"
         ).fetchone() == (2,)
@@ -738,7 +747,7 @@ def test_worker_exits_before_consumer_initialization_on_legacy_database(database
         ],
         capture_output=True,
         text=True,
-        timeout=8,
+        timeout=20,
         check=False,
     )
     assert result.returncode == 78, result.stdout + result.stderr

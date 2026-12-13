@@ -51,7 +51,7 @@ from app.modules.diagnosis.lookup import (
 )
 from app.modules.diagnosis.models import DiagnosisTask, Intake
 from app.modules.diagnosis.progress import ExpertName, ToolStatus
-from app.modules.diagnosis.reliability import DurableExecution
+from app.modules.diagnosis.reliability import DurableExecution, evaluation_corpus_id
 from app.modules.diagnosis.service import request_clarification
 from app.modules.diagnosis.solution_fit import assess
 from app.modules.identity.errors import IdentityError, not_found
@@ -442,7 +442,7 @@ class DiagnosisRun:
             state = LookupState(
                 self.request.card, first, _asset_calls(self.request.card, all_projects=True)
             )
-            gaps, history = state.pending(), []
+            gaps, history, lookup_rounds = state.pending(), [], []
             pause_reason = first.pause_reason
             required_reservation = first.required_reservation
             reservation_ceilings = first.reservation_ceilings
@@ -457,6 +457,7 @@ class DiagnosisRun:
                         continue
                     before = state.finding(target)
                     current = self._run_round(target=target, expected=number)
+                    lookup_rounds.append(current)
                     pause_reason = current.pause_reason or pause_reason
                     required_reservation = current.required_reservation or required_reservation
                     reservation_ceilings = current.reservation_ceilings or reservation_ceilings
@@ -507,6 +508,8 @@ class DiagnosisRun:
                 pause_reason=pause_reason,
                 required_reservation=required_reservation,
                 reservation_ceilings=reservation_ceilings,
+                lookup_rounds=lookup_rounds,
+                report_inputs=state.report_inputs(),
                 lookup=LookupReport(
                     requirement_version_id=self.request.requirement_version_id,
                     history=history,
@@ -665,15 +668,14 @@ def execution_for(
     task_id = UUID(str(task_id))
     with session_scope() as session:
         _, version = _authorized(session, task_id)
+        task = session.get(DiagnosisTask, task_id)
+        corpus_id = evaluation_corpus_id(session, task)
+        options = {"corpus_id": corpus_id} if corpus_id is not None else {}
         request = DiagnosisInput(
             task_id=task_id,
             requirement_version_id=version.id,
             card=versioning.card_for(version),
-            clarification_replies=[
-                item["reply"]
-                for item in session.get(DiagnosisTask, task_id).clarifications
-                if item["reply"]
-            ]
+            clarification_replies=[item["reply"] for item in task.clarifications if item["reply"]]
             if durable
             else [],
         )
@@ -694,10 +696,10 @@ def execution_for(
             )
             args = (session, actor_id, request, manifest, expert, call)
             if target:
-                return execute_tool(*args, target=target)
+                return execute_tool(*args, target=target, **options)
             if retrieved_only:
-                return execute_tool(*args, retrieved_only=True)
-            return execute_tool(*args)
+                return execute_tool(*args, retrieved_only=True, **options)
+            return execute_tool(*args, **options)
 
         if durable:
             return durable.call(expert, call, target, run.next_round - 1, invoke)

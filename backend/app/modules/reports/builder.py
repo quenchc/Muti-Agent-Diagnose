@@ -418,6 +418,7 @@ def build_structured_snapshot(
     data_batch_fields: dict[str, list[str]] | None = None,
     data_check_ids: list[UUID] | None = None,
     report_version_id: UUID | None = None,
+    citation_capture: dict[str, dict | None] | None = None,
 ) -> StructuredReportSnapshot:
     """Build deterministic 8-chapter structured report (FR-10 / T-24)."""
     card = _extract_card_dict(requirement_version)
@@ -1433,7 +1434,9 @@ def build_structured_snapshot(
     # Chapter 8: 证据与版本记录 (evidence_and_versions)
     # ------------------------------------------------------------------
     # Hydrate and deduplicate published knowledge clauses + dependent appendices at snapshot time
-    evidence_entries, code_remap = _hydrate_clause_evidence(session, actor_id, registry.entries())
+    evidence_entries, code_remap = _hydrate_clause_evidence(
+        session, actor_id, registry.entries(), citation_capture=citation_capture
+    )
     for ch_key, ch_obj in list(chapters_by_key.items()):
         remapped_blocks = [
             b.model_copy(update={"evidence_codes": _remap_codes(b.evidence_codes, code_remap)})
@@ -1633,6 +1636,7 @@ def _hydrate_clause_evidence(
     enforce_non_clause_access: bool = False,
     readable_document_keys: frozenset[tuple[UUID, str]] | None = None,
     data_batch_readable: bool = True,
+    citation_capture: dict[str, dict | None] | None = None,
 ) -> tuple[list[EvidenceEntry], dict[str, list[str]]]:
     """Verify clauses against published_scope, expand published appendices, and deduplicate."""
     clause_version_ids = {
@@ -1674,7 +1678,7 @@ def _hydrate_clause_evidence(
         fallback_pages: list[int],
         fallback_location: str,
         fallback_status: str,
-    ) -> tuple[dict[str, Any], list[ClauseReference]]:
+    ) -> tuple[dict[str, Any], list[ClauseReference], dict | None]:
         text = region["text"] or ""
         s = start if start is not None else 0
         e = end if end is not None else min(s + 300, len(text))
@@ -1742,7 +1746,7 @@ def _hydrate_clause_evidence(
             "read_url": read_url,
             "references": refs,
         }
-        return fields, refs
+        return fields, refs, citation_data
 
     hydrated: list[EvidenceEntry] = []
     dedup_index: dict[tuple, int] = {}
@@ -1804,7 +1808,7 @@ def _hydrate_clause_evidence(
             code_remap[entry.code] = []
             continue
 
-        fields, refs = _build_clause_fields(
+        fields, refs, citation_data = _build_clause_fields(
             region,
             version_id=entry.version_id,
             region_id=entry.region_id,
@@ -1822,6 +1826,8 @@ def _hydrate_clause_evidence(
             lambda code, e=entry, f=fields: e.model_copy(update={"code": code, **f}),
             entry.referenced_by,
         )
+        if citation_capture is not None:
+            citation_capture.setdefault(main_code, citation_data)
         mapped_codes = [main_code]
 
         # Expand published & readable dependent appendices as deduplicated entries (AC-P8-06)
@@ -1829,7 +1835,7 @@ def _hydrate_clause_evidence(
             dep_region = visible_by_key.get((entry.version_id, dep_ref.region_id))
             if dep_region is None:
                 continue
-            dep_fields, _ = _build_clause_fields(
+            dep_fields, _, dep_citation = _build_clause_fields(
                 dep_region,
                 version_id=entry.version_id,
                 region_id=dep_ref.region_id,
@@ -1859,6 +1865,8 @@ def _hydrate_clause_evidence(
                 ),
                 entry.referenced_by,
             )
+            if citation_capture is not None:
+                citation_capture.setdefault(dep_code, dep_citation)
             if dep_code not in mapped_codes:
                 mapped_codes.append(dep_code)
 

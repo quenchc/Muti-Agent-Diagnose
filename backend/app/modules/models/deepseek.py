@@ -263,7 +263,7 @@ async def _sse_data(response: httpx2.Response) -> AsyncIterator[dict]:
 
 class DeepSeekGateway:
     def __init__(self, api_key: str, ledger: AttemptLedger, client: httpx2.AsyncClient):
-        if not api_key.strip():
+        if not api_key.strip() or not api_key.isascii() or any(ch.isspace() for ch in api_key):
             raise GatewayError("authentication")
         self._headers = {"Authorization": f"Bearer {api_key}"}
         self._ledger = ledger

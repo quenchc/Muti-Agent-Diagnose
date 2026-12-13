@@ -16,6 +16,7 @@ from app.modules.assets.api import router as assets_router
 from app.modules.assets.quality_admin_api import router as quality_admin_router
 from app.modules.diagnosis.api import report_router, task_router
 from app.modules.diagnosis.api import router as diagnosis_router
+from app.modules.evaluation.api import router as evaluation_router
 from app.modules.governance.api import governance_router, rules_router
 from app.modules.governance.calendar_api import calendar_router
 from app.modules.governance.impact_api import impact_router
@@ -214,4 +215,5 @@ app.include_router(calendar_router)
 app.include_router(impact_router)
 app.include_router(business_retention_router)
 app.include_router(evaluation_retention_router)
+app.include_router(evaluation_router)
 technical_logs.install_http_logging(app, "api")

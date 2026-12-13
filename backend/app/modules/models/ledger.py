@@ -240,9 +240,15 @@ class PostgresLedger:
         before_reservation: Callable[[], None] | None = None,
         clock: Callable[[], datetime] | None = None,
         on_budget_block: Callable[[DispatchBlocked], None] | None = None,
+        evaluation_limit: Decimal | None = None,
+        evaluation_ticket: int | None = None,
+        evaluation_case_id: UUID | None = None,
     ):
         self.connect = connect
         self.dispatch_guard = dispatch_guard
+        self.evaluation_limit = evaluation_limit
+        self.evaluation_ticket = evaluation_ticket
+        self.evaluation_case_id = evaluation_case_id
         self.connection_dispatch_guard = connection_dispatch_guard
         self.before_reservation = before_reservation
         self.clock = clock
@@ -336,6 +342,29 @@ class PostgresLedger:
                 # A permission change during reservation must roll back the unsent attempt.
                 if self.dispatch_guard is not None:
                     self.dispatch_guard()
+                if scope.kind == "evaluation" and self.evaluation_ticket is not None:
+                    # Hold the dispatch decision through reservation commit.
+                    current = connection.execute(
+                        "SELECT 1 FROM evaluation_batch WHERE id=%s AND ticket=%s "
+                        "AND state='running' FOR SHARE",
+                        (UUID(scope.task_or_batch_id), self.evaluation_ticket),
+                    ).fetchone()
+                    if current is None:
+                        raise DispatchBlocked("evaluation_interrupted")
+                    if self.evaluation_case_id is not None:
+                        mapped = connection.execute(
+                            "UPDATE model_call_ledger SET evaluation_case_id = c.id "
+                            "FROM evaluation_batch_case c WHERE c.id=%s AND c.batch_id=%s "
+                            "AND c.finished_at IS NULL AND call_id=%s AND attempt=%s",
+                            (
+                                self.evaluation_case_id,
+                                UUID(scope.task_or_batch_id),
+                                scope.call_id,
+                                attempt,
+                            ),
+                        )
+                        if mapped.rowcount != 1:
+                            raise DispatchBlocked("evaluation_case_mismatch")
         if existing is not None:
             raise DispatchBlocked(f"attempt_already_registered:{blocked_status}")
 
@@ -389,6 +418,8 @@ class PostgresLedger:
         if recovering and (verified_limit := recovered_month_limit(connection, month)) is not None:
             monthly_limit = min(monthly_limit, verified_limit)
         scope_limit = SCOPE_LIMITS.get(scope.kind) if task_override is None else task_override
+        if scope.kind == "evaluation":
+            scope_limit = self.evaluation_limit
         ceilings = (input_ceiling, output_ceiling)
         blocked = None
         if monthly + reserved > monthly_limit:

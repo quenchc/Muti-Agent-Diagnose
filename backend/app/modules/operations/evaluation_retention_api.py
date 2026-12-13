@@ -33,6 +33,12 @@ def list_batches(request: Request):
 def development_cases(request: Request, batch_id: UUID, offset: Annotated[int, Query(ge=0)] = 0):
     with _operation(request) as (session, actor):
         admin.require_admin(session, actor)
+        from app.modules.evaluation import results
+        from app.modules.evaluation.models import Batch
+
+        batch = session.get(Batch, batch_id)
+        if batch and batch.plan_id:
+            results.read(session, actor.id, batch_id)
         return evaluation_retention.development_cases(session, batch_id, offset)
 
 

@@ -135,6 +135,13 @@ def test_worker_redelivery_resumes_checkpoint_and_publishes_once(workbench, monk
         assert task.state == "completed"
         assert task.progress[EXECUTION_ROUNDS_KEY] == 2
         assert task.execution_report_version_id is not None
+        report = session.get(ReportVersion, task.execution_report_version_id)
+        assert report.evaluation_capture["answer"] == report.sections["structured_report"]
+        assert report.evaluation_capture["requirement_version_id"] == str(
+            task.requirement_version_id
+        )
+        assert report.evaluation_capture["behavior"] == "answered"
+        assert len(report.evaluation_capture["diagnostics"]["experts_by_round"]) == 2
         events = list(
             session.scalars(select(DiagnosisEvent.payload).where(DiagnosisEvent.task_id == task_id))
         )

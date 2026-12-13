@@ -79,7 +79,7 @@ def expand(fused, authorized_neighbors):
     return list(result.values())
 
 
-def coverage(facts, stages):
+def coverage(facts, stages, *, overlap=False):
     found = {}
     for stage, rows in stages.items():
         intervals = defaultdict(list)
@@ -88,7 +88,13 @@ def coverage(facts, stages):
             intervals[(str(version), region)].append((start, end))
         fact_ids = []
         for fact in facts:
-            if _covers(intervals[(str(fact["version_id"]), fact["region_id"])], fact):
+            candidates = intervals[(str(fact["version_id"]), fact["region_id"])]
+            matched = (
+                any(start < fact["end"] and fact["start"] < end for start, end in candidates)
+                if overlap
+                else _covers(candidates, fact)
+            )
+            if matched:
                 fact_ids.append(fact["id"])
         found[stage] = fact_ids
     return {

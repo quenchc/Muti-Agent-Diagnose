@@ -83,8 +83,8 @@ def applies(config, project, day, *, project_meta=None, fact_key=None):
     return True
 
 
-def statement_scope(actor_id, *, current=True):
-    sources = published_scope(actor_id, current=current).subquery()
+def statement_scope(actor_id, *, current=True, corpus_id=None):
+    sources = published_scope(actor_id, current=current, corpus_id=corpus_id).subquery()
     return select(
         SourceStatement, sources.c.project_code, sources.c.system_code, sources.c.text
     ).join(
@@ -255,9 +255,11 @@ def decide(
     include_context=False,
     accepts=None,
     project_meta=None,
+    corpus_id=None,
+    input_capture=None,
 ):
     documents = {} if documents is None else documents
-    stmt = statement_scope(actor_id)
+    stmt = statement_scope(actor_id, corpus_id=corpus_id)
     source = stmt.selected_columns
     system = source.system_code.is_(None)
     if fact.system_code:
@@ -288,7 +290,9 @@ def decide(
     considered, superseded = [], {}
     for item, project, code, _ in rows:
         if item.version_id not in documents:
-            documents[item.version_id] = DocumentCitations(session, actor_id, item.version_id)
+            documents[item.version_id] = DocumentCitations(
+                session, actor_id, item.version_id, corpus_id=corpus_id
+            )
         document = documents[item.version_id]
         start, end = item.quote_start, item.quote_start + len(item.quote)
         extra = {}
@@ -298,6 +302,16 @@ def decide(
                 raise not_found()
             text = region["text"]
             left, right = statement_context(text, start, end)
+            if input_capture is not None:
+                input_capture.append(
+                    {
+                        "version_id": item.version_id,
+                        "region_id": item.region_id,
+                        "start": left,
+                        "end": right,
+                        "excerpt": text[left:right],
+                    }
+                )
             extra["quote_context"] = text[left:right]
             extra["source_origin"] = region["source_origin"]
             if right - left <= MAX_EXCERPT:
@@ -374,13 +388,15 @@ def decide(
     }
 
 
-def resolve_project_sources(session, actor_id, project_codes, as_of: date) -> list[dict]:
+def resolve_project_sources(
+    session, actor_id, project_codes, as_of: date, *, corpus_id=None
+) -> list[dict]:
     """Resolve every readable source statement within authorized project scope for a report."""
     allowed = projects_for(session, actor_id)
     scoped_projects = [code for code in project_codes if code in allowed]
     if not scoped_projects:
         return []
-    stmt = statement_scope(actor_id)
+    stmt = statement_scope(actor_id, corpus_id=corpus_id)
     cols = stmt.selected_columns
     pairs = list(
         session.execute(
@@ -415,6 +431,7 @@ def resolve_project_sources(session, actor_id, project_codes, as_of: date) -> li
             as_of,
             documents=documents,
             project_meta=meta_by_project.get(project_code),
+            corpus_id=corpus_id,
         )
         for project_code, topic, fact_key in pairs
     ]

@@ -108,8 +108,8 @@ def _vectors(session, sources, vector):
     return [dict(row) for row in session.execute(query).mappings()]
 
 
-def _scope(actor_id, projects, system_code):
-    scope = published_scope(actor_id)
+def _scope(actor_id, projects, system_code, corpus_id=None):
+    scope = published_scope(actor_id, corpus_id=corpus_id)
     if projects:
         scope = scope.where(scope.selected_columns.project_code.in_(projects))
     if system_code:
@@ -133,7 +133,7 @@ def _indexed_sources(sources):
     )
 
 
-def lookup(session, actor_id, projects, system_code, *, ids=(), positions=()):
+def lookup(session, actor_id, projects, system_code, corpus_id=None, *, ids=(), positions=()):
     if not (ids or positions):
         return []
     filters = []
@@ -145,7 +145,7 @@ def lookup(session, actor_id, projects, system_code, *, ids=(), positions=()):
                 KnowledgeChunk.version_id, KnowledgeChunk.region_id, KnowledgeChunk.position
             ).in_(positions)
         )
-    sources = _indexed_sources(_scope(actor_id, projects, system_code))
+    sources = _indexed_sources(_scope(actor_id, projects, system_code, corpus_id))
     return [
         dict(row)
         for row in session.execute(
@@ -154,7 +154,7 @@ def lookup(session, actor_id, projects, system_code, *, ids=(), positions=()):
     ]
 
 
-def execute(session, actor_id, data):
+def execute(session, actor_id, data, *, corpus_id=None):
     projects = data.project_codes or data.context_project_codes
     intent = resolve(
         session,
@@ -164,6 +164,7 @@ def execute(session, actor_id, data):
         system_code=data.system_code,
         context_system_code=data.context_system_code,
         context_project_code=data.context_project_code,
+        corpus_id=corpus_id,
     )
     result = {
         "state": "candidates",
@@ -179,7 +180,7 @@ def execute(session, actor_id, data):
     if intent.options:
         return result | {"state": "needs_clarification"}
 
-    sources = _scope(actor_id, intent.projects, intent.system_code)
+    sources = _scope(actor_id, intent.projects, intent.system_code, corpus_id)
     unfinished = session.scalar(
         select(1)
         .select_from(sources)

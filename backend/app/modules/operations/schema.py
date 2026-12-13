@@ -123,6 +123,14 @@ EVALUATION_RETENTION_TABLES = {
     "evaluation_version_reference",
     "evaluation_retention_preview",
 }
+EVALUATION_FOUNDATION_REVISION = "0026_evaluation_foundation"
+EVALUATION_FOUNDATION_TABLES = {
+    "evaluation_corpus",
+    "evaluation_corpus_region",
+    "evaluation_atomic_review",
+}
+EVALUATION_BENCHMARK_REVISION = "0027_evaluation_benchmark"
+EVALUATION_BENCHMARK_TABLES = {"evaluation_benchmark_release", "evaluation_benchmark_recheck"}
 
 
 @dataclass(frozen=True)
@@ -218,6 +226,18 @@ def database_version(connection: Connection, scripts: ScriptDirectory) -> Schema
             required_tables = required_tables | RETENTION_TABLES
         if EVALUATION_RETENTION_REVISION in supported:
             required_tables = required_tables | EVALUATION_RETENTION_TABLES
+        if EVALUATION_FOUNDATION_REVISION in supported:
+            required_tables = required_tables | EVALUATION_FOUNDATION_TABLES
+        if EVALUATION_BENCHMARK_REVISION in supported:
+            required_tables = required_tables | EVALUATION_BENCHMARK_TABLES
+        if "0028_evaluation_queue" in supported:
+            required_tables = required_tables | {"evaluation_plan"}
+        if "0031_evaluation_gates" in supported:
+            required_tables = required_tables | {"evaluation_gate"}
+        if "0030_evaluation_share" in supported:
+            required_tables = required_tables | {"evaluation_share"}
+        if "0029_evaluation_cost" in supported:
+            required_tables = required_tables | {"evaluation_cost_preview"}
         if not required_tables.issubset(inspector.get_table_names(schema)):
             return SchemaStatus("missing_tables", current, target)
         has_vector = connection.exec_driver_sql(

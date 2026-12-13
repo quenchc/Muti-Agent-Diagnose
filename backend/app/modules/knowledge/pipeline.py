@@ -59,14 +59,27 @@ def _fragment(row, citation):
     )
 
 
-def execute(session, actor_id, data):
-    initial = search.execute(session, actor_id, data)
+def execute(session, actor_id, data, *, corpus_id=None):
+    options = {"corpus_id": corpus_id} if corpus_id is not None else {}
+    if corpus_id is not None:
+        from app.modules.evaluation.corpus import require_replayable
+
+        try:
+            require_replayable(session, actor_id, corpus_id, data.project_codes)
+        except IdentityError:
+            return _result(
+                {"state": "scope_changed", "options": [], "project_codes": [], "system_code": None},
+                data,
+            )
+    initial = search.execute(session, actor_id, data, **options)
     result = _result(initial, data)
     if initial["state"] == "needs_clarification":
         return result
     stages = {key: [] for key in STAGES}
     stages["keyword"], stages["vector"] = initial["keyword"], initial["vector"]
     scope = (session, actor_id, initial["project_codes"], initial["system_code"])
+    if corpus_id is not None:
+        scope += (corpus_id,)
     initial_rows = stages["keyword"] + stages["vector"]
     if not initial_rows:
         statuses = {initial["keyword_status"], initial["vector_status"]}
@@ -108,7 +121,7 @@ def execute(session, actor_id, data):
         for row in ranked:
             version = row["version_id"]
             if version not in documents:
-                documents[version] = DocumentCitations(session, actor_id, version)
+                documents[version] = DocumentCitations(session, actor_id, version, **options)
             citations.append(
                 documents[version].cite(
                     row["region_id"], row["locator"]["start"], row["locator"]["end"]

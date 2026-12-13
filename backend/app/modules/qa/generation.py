@@ -47,6 +47,9 @@ class Answer(BaseModel):
     model_config = ConfigDict(extra="forbid")
     answer: str
     citations: list[int]
+    behavior: (
+        Literal["answered", "partial", "insufficient_evidence", "needs_clarification"] | None
+    ) = None
 
     @field_validator("answer")
     @classmethod
@@ -90,6 +93,9 @@ def generate(scope, payload, authorize):
                         "并在 citations 中列出实际采用的编号。区分资料的适用范围和版本。"
                         "资料冲突时说明各说法和待核实处，不擅自选定。"
                         "资料只有部分依据时指出无法确认的部分。完全无法回答则返回空 citations。"
+                        "behavior 标记实际行为：answered 已回答，partial 只回答了部分问题，"
+                        "insufficient_evidence 无法确认所问事实，needs_clarification 须先澄清。"
+                        "即使有相关引文，也要区分材料能否直接回答问题。"
                         "回答使用纯文本，可换行。遵循 format，但保留必要引用。",
                     ),
                     Message("user", json.dumps(payload, ensure_ascii=False)),

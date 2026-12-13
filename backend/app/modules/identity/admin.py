@@ -350,6 +350,10 @@ def set_grant(
         before = {**snapshot, "access": getattr(existing, "access", None)}
         existing.revoked_at = security.now()
         session.flush()
+        if kind == "permission" and value == "start_evaluation" and not enabled:
+            from app.modules.evaluation.scheduler import revoke
+
+            revoke(session, account_id)
         if kind == "project" and not enabled:
             from app.modules.resources.sharing import invalidate_project_shares
 

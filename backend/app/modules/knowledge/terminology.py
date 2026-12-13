@@ -8,7 +8,7 @@ from app.modules.identity.audit import record
 from app.modules.identity.errors import IdentityError, invalid_input, not_found
 from app.modules.knowledge.index_models import KnowledgeIndex, KnowledgeTerm
 from app.modules.knowledge.models import KnowledgeRegion
-from app.modules.knowledge.service import get_version, published_scope
+from app.modules.knowledge.service import get_version, published_scope, require_index_editable
 from app.modules.knowledge.tokenizer import normal, surface_matches
 
 
@@ -113,6 +113,7 @@ def add_term(session, actor_id, version_id, data):
     )
     if existing is not None:
         raise IdentityError("knowledge_term_exists", "该来源已登记此术语", 409)
+    require_index_editable(session, version_id)
     term = KnowledgeTerm(
         version_id=version_id,
         region_id=region.id,
@@ -160,8 +161,9 @@ def resolve(
     system_code=None,
     context_system_code=None,
     context_project_code=None,
+    corpus_id=None,
 ):
-    scope = published_scope(actor_id)
+    scope = published_scope(actor_id, corpus_id=corpus_id)
     if projects:
         scope = scope.where(scope.selected_columns.project_code.in_(projects))
     sources = scope.subquery()

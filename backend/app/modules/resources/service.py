@@ -1,8 +1,8 @@
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from io import BytesIO
 from pathlib import PurePosixPath
 from typing import BinaryIO
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import column, func, or_, select, table
 from sqlalchemy.dialects.postgresql import insert
@@ -410,6 +410,7 @@ def publish_report(
     data_batch_fields: dict[str, list[str]] | None = None,
     pdf: bytes | None = None,
     store: LocalBlobStore | None = None,
+    evaluation_capture: Callable[[ReportVersion, dict[str, dict | None]], dict] | None = None,
 ) -> ReportVersion:
     """Persist a report produced by the diagnosis service against fixed source versions."""
     requirement_version = session.get(RequirementVersion, requirement_version_id)
@@ -474,6 +475,7 @@ def publish_report(
             raise invalid_input("报告 PDF 文件不符合存储格式")
         pdf_digest = save_blob(session, store, BytesIO(pdf), max_bytes=len(pdf)).digest
     persisted_sections = dict(sections)
+    exact_citations = {} if evaluation_capture is not None else None
     if "structured_report" not in persisted_sections:
         from app.modules.reports.builder import build_structured_snapshot
 
@@ -486,6 +488,7 @@ def publish_report(
             sources=list(sources),
             data_batch_fields=data_batch_fields,
             data_check_ids=list(data_check_ids or ()),
+            citation_capture=exact_citations,
         )
         persisted_sections["structured_report"] = snapshot.model_dump(mode="json")
     version = ReportVersion(
@@ -497,6 +500,10 @@ def publish_report(
         diagnosis_status=diagnosis_status,
         pdf_digest=pdf_digest,
     )
+    if evaluation_capture is not None and exact_citations is not None:
+        version.id = uuid4()
+        version.created_at = session.scalar(select(func.now()))
+        version.evaluation_capture = evaluation_capture(version, exact_citations)
     session.add(version)
     session.flush()
     if requirement_version.data_batch_id or data_check_ids:

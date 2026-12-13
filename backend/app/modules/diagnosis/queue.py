@@ -11,7 +11,13 @@ from app.modules.diagnosis import progress, service, versioning
 from app.modules.diagnosis.execution import execution_for
 from app.modules.diagnosis.execution_types import QualityRef
 from app.modules.diagnosis.models import DiagnosisTask
-from app.modules.diagnosis.reliability import DurableExecution, authority, capture_inputs
+from app.modules.diagnosis.reliability import (
+    DurableExecution,
+    authority,
+    capture_inputs,
+    evaluation_corpus_id,
+)
+from app.modules.evaluation.adapters import capture_report
 from app.modules.governance.extractor import extract_facts_from_diagnosis
 from app.modules.governance.impact import record_in_flight_receipt
 from app.modules.governance.review_service import start_review_for_report
@@ -245,11 +251,14 @@ def _finish(execution, result):
         if observations:
             sections["asset_observations"] = observations
         card = versioning.card_for(version)
+        corpus_id = evaluation_corpus_id(session, task)
         governance = None
         if card.project_codes:
             today = session.scalar(select(cast(func.timezone("Asia/Shanghai", func.now()), Date)))
             source_resolutions = jsonable_encoder(
-                resolve_project_sources(session, actor, card.project_codes, today)
+                resolve_project_sources(
+                    session, actor, card.project_codes, today, corpus_id=corpus_id
+                )
             )
             if source_resolutions:
                 sections["source_resolutions"] = source_resolutions
@@ -269,6 +278,46 @@ def _finish(execution, result):
             if task.execution_report_version_id
             else None
         )
+        behavior = None
+        if status.state == "completed":
+            behavior = "answered"
+        elif status.reason == "incomplete_evidence":
+            fit = result.solution_fit
+            has_findings = (
+                (
+                    fit is not None
+                    and bool(
+                        fit.recommendations
+                        or any(candidate.direct_reuse for candidate in fit.candidates.values())
+                    )
+                )
+                or any(item["status"] == "ok" for item in observations)
+                or any(
+                    item.finding.status == "verified" for item in result.lookup.verified_policies
+                )
+                or any(
+                    item["state"] == "confirmed" for item in sections.get("source_resolutions", ())
+                )
+            )
+            if has_findings:
+                behavior = "partial"
+            elif needs_clarification:
+                behavior = "needs_clarification"
+            else:
+                behavior = "insufficient_evidence"
+
+        def evaluation_capture(report, citations):
+            return capture_report(
+                report,
+                result,
+                state=status.reason or status.state,
+                behavior=behavior,
+                corpus_id=corpus_id,
+                requirement=version.fields,
+                citations=citations,
+                clarification_requested=bool(needs_clarification),
+            ).model_dump(mode="json")
+
         report = publish_report(
             session,
             actor,
@@ -279,6 +328,7 @@ def _finish(execution, result):
             diagnosis_status="complete" if status.state == "completed" else "incomplete",
             data_check_ids=_checks(result),
             data_batch_fields={} if version.data_batch_id else None,
+            evaluation_capture=evaluation_capture,
         )
         task.execution_report_version_id = report.id
         if governance is not None and governance.review.triggered_roles:

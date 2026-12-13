@@ -39,6 +39,7 @@ class SourceProof(Strict):
     document_id: UUID
     ref: ClauseRef
     origin: str | None = None
+    citation: dict | None = None
 
 
 class PolicyFinding(Strict):
@@ -118,6 +119,8 @@ class DiagnosisResult(Strict):
     pause_reason: str | None = None
     required_reservation: str | None = None
     reservation_ceilings: tuple[int, int] | None = None
+    lookup_rounds: list[RoundResult] = Field(default_factory=list, exclude=True)
+    report_inputs: list[dict] | None = Field(default=None, exclude=True)
 
     @property
     def history(self):
@@ -288,6 +291,18 @@ class LookupState:
             VerifiedPolicy(target=gap, finding=finding)
             for gap in policy_targets(self.card)
             if _settled(gap, finding := self.finding(gap))
+        ]
+
+    def report_inputs(self):
+        return [
+            proof.model_dump(mode="json") | {"status": "verified"}
+            for source in self.sources.values()
+            for proof in source.citations
+        ] + [
+            proof.citation
+            for policy in self.policies.values()
+            for proof in policy.proofs
+            if proof.citation is not None
         ]
 
     def _add_candidate(self, source: CandidateSources, target: LookupGap | None):

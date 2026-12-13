@@ -128,7 +128,15 @@ def _today(session):
 
 
 def collect_candidates(
-    session, actor_id, card: Card, passages, *, target=None, retrieved_only=False
+    session,
+    actor_id,
+    card: Card,
+    passages,
+    *,
+    target=None,
+    retrieved_only=False,
+    corpus_id=None,
+    input_capture=None,
 ) -> list[CandidateSources]:
     candidates = {}
     hits = set()
@@ -160,7 +168,7 @@ def collect_candidates(
     if not queries or (retrieved_only and not hits):
         return list(candidates.values())
     day = _today(session)
-    statement = source_selection.statement_scope(actor_id)
+    statement = source_selection.statement_scope(actor_id, corpus_id=corpus_id)
     columns = statement.selected_columns
     matches = statement.with_only_columns(
         columns.project_code, columns.system_code, SourceStatement.fact_key
@@ -187,6 +195,8 @@ def collect_candidates(
             day,
             documents=documents,
             exact_system=True,
+            corpus_id=corpus_id,
+            input_capture=input_capture,
         )
         status, metric = _decision_value(decision, condition)
         picked = decision["adopted"] if status != "unknown" else decision["considered"]
@@ -244,7 +254,16 @@ def _consider_policy(gap, entry: dict) -> bool:
     return bool(ACCESS_AUDIENCE.search(value) or ACCESS_BOUNDARY.search(value))
 
 
-def collect_policies(session, actor_id, card: Card, hits: list[ClauseRef], *, target=None):
+def collect_policies(
+    session,
+    actor_id,
+    card: Card,
+    hits: list[ClauseRef],
+    *,
+    target=None,
+    corpus_id=None,
+    input_capture=None,
+):
     applicable = {
         (gap.key, gap.scope.project_code, gap.scope.customer_code): gap
         for gap in policy_targets(card)
@@ -257,7 +276,7 @@ def collect_policies(session, actor_id, card: Card, hits: list[ClauseRef], *, ta
         return []
     day, documents = _today(session), {}
     if not target:
-        source = source_selection.statement_scope(actor_id)
+        source = source_selection.statement_scope(actor_id, corpus_id=corpus_id)
         matched = set(
             session.execute(
                 source.with_only_columns(
@@ -289,6 +308,8 @@ def collect_policies(session, actor_id, card: Card, hits: list[ClauseRef], *, ta
             documents=documents,
             include_context=True,
             accepts=partial(_consider_policy, gap),
+            corpus_id=corpus_id,
+            input_capture=input_capture,
         )
         picked = decision["adopted"] if decision["state"] == "confirmed" else decision["considered"]
         policies = [
@@ -308,6 +329,7 @@ def collect_policies(session, actor_id, card: Card, hits: list[ClauseRef], *, ta
             SourceProof(
                 document_id=entry["citation"]["document_id"],
                 origin=entry.get("source_origin"),
+                citation=entry["citation"],
                 ref=ClauseRef(
                     version_id=entry["citation"]["version_id"],
                     region_id=entry["citation"]["region_id"],

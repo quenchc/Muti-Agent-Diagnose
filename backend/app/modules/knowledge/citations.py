@@ -250,12 +250,12 @@ def link(source, start=None, end=None):
 
 
 class DocumentCitations:
-    def __init__(self, session, actor_id, version_id):
+    def __init__(self, session, actor_id, version_id, *, corpus_id=None):
         self.session = session
         self.actor_id = actor_id
         self.version_id = version_id
         visible = (
-            published_scope(actor_id, current=False)
+            published_scope(actor_id, current=False, corpus_id=corpus_id)
             .where(
                 KnowledgeRegion.version_id == version_id,
             )

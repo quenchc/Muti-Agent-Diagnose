@@ -201,6 +201,16 @@ def _check_revision(version, revision):
         raise _conflict("资料状态已变化，请刷新后再操作")
 
 
+def evaluation_index_lock(version_id):
+    return func.hashtextextended(f"evaluation-index:{version_id}", 0)
+
+
+def require_index_editable(session, version_id):
+    key = evaluation_index_lock(version_id)
+    if not session.scalar(select(func.pg_try_advisory_xact_lock(key))):
+        raise _conflict("该版本正在验收窗口内，当前不能修改其索引范围")
+
+
 def verify(session, actor_id, version_id, region_id, data):
     source = get_version(session, actor_id, version_id, write=True)
     version = source.version
@@ -233,6 +243,7 @@ def verify(session, actor_id, version_id, region_id, data):
     origin = (region.verification or {}).get("source_origin")
     if "source_origin" in data.model_fields_set:
         origin = data.source_origin.lower() if data.source_origin else None
+    require_index_editable(session, version_id)
     region.verification = {
         "text": data.text,
         "targets": targets,
@@ -277,12 +288,14 @@ def change_publication(session, actor_id, version_id, data, *, enabled):
                 raise _conflict(
                     f"{regions[key].source['label'] or key}仍待核实或有必要依赖尚未发布"
                 )
+        changed = selected - active
+        if changed:
+            require_index_editable(session, version_id)
         if (
             source.state.current_version_no is None
             or source.original.version_no > source.state.current_version_no
         ):
             source.state.current_version_no = source.original.version_no
-        changed = selected - active
     else:
         changed = selected & active
         while True:
@@ -383,11 +396,50 @@ def live_sources(*, current=True):
     )
 
 
-def published_scope(actor_id, *, current=True):
+def published_scope(actor_id, *, current=True, corpus_id=None):
     """Return only authorized, current and verified text for retrieval and citations."""
     projects = project_scope(actor_id).with_only_columns(ProjectGrant.project_code)
-    return live_sources(current=current).where(
+    result = live_sources(current=current if corpus_id is None else False).where(
         Document.project_code.in_(projects), _readable_source_fields(actor_id)
+    )
+    if corpus_id is None:
+        return result
+    from app.modules.evaluation.corpus import digest
+    from app.modules.evaluation.models import Corpus, CorpusRegion
+    from app.modules.identity.models import PermissionGrant
+
+    permission = select(PermissionGrant.id).where(
+        PermissionGrant.account_id == actor_id,
+        PermissionGrant.permission == "start_evaluation",
+        PermissionGrant.revoked_at.is_(None),
+    )
+    required = func.unnest(DocumentVersion.required_fields).table_valued("code").render_derived()
+    frozen_fields = Corpus.readable_scope[Document.project_code]["fields"]
+    missing_frozen_field = (
+        select(1)
+        .select_from(required)
+        .where(frozen_fields.bool_op("?")(required.c.code).is_not(True))
+        .correlate(Corpus, Document, DocumentVersion)
+    )
+    matches = (
+        select(1)
+        .select_from(CorpusRegion)
+        .join(Corpus, Corpus.id == CorpusRegion.corpus_id)
+        .where(
+            Corpus.id == corpus_id,
+            Corpus.actor_id == actor_id,
+            CorpusRegion.version_id == DocumentVersion.id,
+            CorpusRegion.region_id == KnowledgeRegion.id,
+            CorpusRegion.revision == KnowledgeVersion.revision,
+            CorpusRegion.text_hash == digest(result.selected_columns.text),
+            Corpus.readable_scope.bool_op("?")(Document.project_code),
+            ~missing_frozen_field.exists(),
+        )
+        .correlate(DocumentVersion, KnowledgeVersion, KnowledgeRegion, Document)
+    )
+    return result.where(
+        permission.exists(),
+        matches.exists(),
     )
 
 
