@@ -647,7 +647,9 @@ def build_structured_snapshot(
                 cand = rec.get("candidate", "候选方案")
                 reason = rec.get("reason", "")
                 rec_details.append(f"{cand}：{reason}")
-                for adv in rec.get("advantages") or []:
+                # Required conditions also need citations when there are no optional advantages.
+                candidate = (solution_fit.get("candidates") or {}).get(cand) or {}
+                for adv in candidate.get("strengths") or rec.get("advantages") or []:
                     if isinstance(adv, dict):
                         for ev_id in adv.get("evidence") or []:
                             if ev_id in fit_evidence_code_map:
@@ -658,7 +660,7 @@ def build_structured_snapshot(
                     "可直接复用方案推荐",
                     summary=f"已基于核实依据识别 {len(recs)} 个推荐复用候选方案。",
                     details=rec_details,
-                    evidence_codes=rec_codes,
+                    evidence_codes=list(dict.fromkeys(rec_codes)),
                 )
             )
         else:
@@ -683,6 +685,9 @@ def build_structured_snapshot(
                     for ev_id in info.get("sources") or []:
                         if ev_id in fit_evidence_code_map:
                             cand_codes.append(fit_evidence_code_map[ev_id])
+                pending_checks = solution_fit.get("pending_checks") or []
+                if pending_checks:
+                    cand_lines.append("直接复用仍需核实：" + "、".join(pending_checks))
                 ch3_blocks.append(
                     _block(
                         "ai_analysis",

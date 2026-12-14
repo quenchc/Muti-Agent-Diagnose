@@ -383,3 +383,30 @@ def test_retrieval_keeps_its_actual_scope_and_versioned_references(request_versi
     assert result.status == "insufficient"
     assert result.scope.project_codes == ["rd1"] and result.scope.system_code == "rd"
     assert result.evidence_refs[0].version_id == version_id
+
+
+def test_unrequested_asset_plan_is_replaced_before_dispatch(request_version):
+    request_version.card.expected_outputs = ["preview"]
+    calls = []
+
+    def propose(expert, request, default):
+        if expert == "assets":
+            return ExpertPlan(calls=[PreviewCall(asset="quality_record", project_code="rd1")])
+        return default
+
+    def execute(expert, call):
+        if expert == "assets":
+            calls.append(call)
+        return ToolResult(status="ok", scope=ToolScope(project_codes=["rd1"]))
+
+    DiagnosisRun(request_version, execute, propose=propose).run_round()
+    assert calls == [CatalogCall(), PreviewCall(asset="milestone", project_code="rd1")]
+    denied = execute_tool(
+        None,
+        uuid4(),
+        request_version,
+        None,
+        "assets",
+        PreviewCall(asset="quality_record", project_code="rd1"),
+    )
+    assert denied.status == "forbidden" and not denied.data

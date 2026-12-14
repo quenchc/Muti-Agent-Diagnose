@@ -1,26 +1,25 @@
 import { Alert, Button, Form, Input, Spin } from 'antd';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import { useResource } from './resources';
 import type { Account } from './api';
 import { api, errorMessage } from './api';
 
 export function Brand() {
-  return <div className="brand"><span className="brand-mark" aria-hidden="true">CXO</span><span>CXO 企业 AI 诊断智能体</span></div>;
+  return <div className="brand"><svg width="35" height="35" viewBox="0 0 36 36" aria-hidden="true">
+    <rect width="36" height="36" rx="11" fill="#14685e" />
+    <path d="M7 13 18 7l11 6-11 6z" fill="#dbfff2" />
+    <path d="m7 18 11 6 11-6M7 23l11 6 11-6" stroke="#80e6c6" strokeWidth="2.3" fill="none" strokeLinejoin="round" />
+  </svg><span>CXO <span className="brand-label">企业 AI 诊断智能体</span></span></div>;
+}
+
+async function checkReady(signal: AbortSignal) {
+  const response = await fetch('/health/ready', { signal, cache: 'no-store' });
+  return response.ok && (await response.json()).status === 'ok';
 }
 
 export function ServiceStatus() {
-  const [status, setStatus] = useState<'checking' | 'ready' | 'unavailable'>('checking');
-  useEffect(() => {
-    const controller = new AbortController();
-    fetch('/health/ready', { signal: controller.signal, cache: 'no-store' })
-      .then(async (response) => response.ok && (await response.json()).status === 'ok')
-      .then((ready) => {
-        if (!controller.signal.aborted) setStatus(ready ? 'ready' : 'unavailable');
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setStatus('unavailable');
-      });
-    return () => controller.abort();
-  }, []);
+  const { data, error } = useResource(checkReady, 30_000, true);
+  const status = error || data === false ? 'unavailable' : data ? 'ready' : 'checking';
 
   return <span className={`service-status ${status}`} role="status">
     <span className="status-dot" aria-hidden="true" />
@@ -41,11 +40,18 @@ export function AuthScreen({
   return <div className="auth-shell">
     <header className="auth-header"><Brand /></header>
     <main className="auth-main">
-      <section className="auth-panel" aria-labelledby="auth-title">
+      <div className="auth-frame">
+      <div className="auth-art">
+        <div className="art-kicker">CXO / DIAGNOSTICS</div>
+        <h2>从项目资料到诊断报告</h2>
+        <p>检索依据，核对需求，追踪每一条结论。</p>
+      </div>
+      <section className="auth-panel" aria-busy={checking} aria-labelledby={checking ? undefined : "auth-title"}>
         {checking ? <div className="session-check" role="status"><Spin size="small" /> 正在检查会话</div> : account ?
           <PasswordForm account={account} onAccount={onAccount} onLogout={onLogout} loggingOut={loggingOut} /> :
           <LoginForm onAccount={onAccount} sessionError={sessionError} />}
       </section>
+      </div>
     </main>
     <footer className="auth-footer"><ServiceStatus /></footer>
   </div>;
@@ -68,7 +74,7 @@ function LoginForm({ onAccount, sessionError }: { onAccount: (account: Account) 
   }
 
   return <>
-    <h1 id="auth-title">登录</h1>
+    <h1 id="auth-title">登录工作台</h1>
     <p className="section-intro">使用管理员分配的账号登录诊断工作台。</p>
     {(error || sessionError) && <Alert type="error" title={error || sessionError} showIcon className="form-alert" />}
     <Form layout="vertical" requiredMark={false} onFinish={submit} name="login" disabled={submitting}>

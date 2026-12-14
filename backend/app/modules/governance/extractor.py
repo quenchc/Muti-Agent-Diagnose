@@ -113,7 +113,10 @@ def _extract_solution_change(result: DiagnosisResult) -> SolutionChangeFact | No
             )
         )
 
-    if fit.recommendations:
+    if fit.pending_checks:
+        mode = "unknown"
+        target_system = ""
+    elif fit.recommendations:
         mode = "direct_reuse"
         target_system = fit.recommendations[0].candidate
     elif fit.concepts:

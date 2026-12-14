@@ -1,0 +1,92 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>独立验收 · 人工终审</title>
+<style>
+body{margin:auto;max-width:1320px;background:#f2f5f9;color:#183451;font:15px/1.65 system-ui}
+header,section{background:white;padding:20px;border:1px solid #dfe7ee;border-radius:14px;margin:12px}
+header{position:sticky;top:0;box-shadow:0 5px 18px #23416012}
+main{display:grid;grid-template-columns:1fr 1fr}
+section{min-width:0}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f2f6fb;padding:10px}
+input,button,select,textarea{padding:8px;border:1px solid #aebfce;border-radius:7px;font:inherit;max-width:100%;box-sizing:border-box}
+button{background:#155a77;color:white;cursor:pointer}button:disabled{opacity:.45}
+textarea{width:100%;min-height:75px}article{padding:14px 0;border-bottom:1px solid #dae1eb}
+small{color:#526378}h2{font-size:18px}#status{color:#146350}
+@media(max-width:760px){main{display:block}header{position:static}}
+</style>
+<header><b>独立验收 · 人工终审</b>　<select id="cases" aria-label="选择案例"></select>
+<button id="next">下一条</button> <span id="status"></span><br>
+<small>仅限本机。先核对原文与候选值，再逐项选择。离开前导出进度，文件保存在 D 盘受控目录。</small><br>
+<button id="save">导出进度</button> <label>恢复进度 <input type="file" id="load" accept=".json"></label>
+</header>
+<main><section id="source"></section><section id="review"></section></main>
+<script type="application/json" id="payload">__CASES__</script>
+<script>
+const list=JSON.parse(document.getElementById('payload').textContent)
+const $=id=>document.getElementById(id)
+const pretty=x=>JSON.stringify(x,null,2)
+const add=(parent,tag,text)=>{const el=document.createElement(tag);el.textContent=text;parent.append(el);return el}
+let records={}, reviewer=''
+for(const c of list) $('cases').add(new Option(c.id,c.id))
+function update(){
+ let total=0
+ for(const [i,c] of list.entries()){
+  const r=records[c.id]
+  const ok=r?.reviewer?.trim() && r?.note?.trim() && Object.entries(c.fields).every(([k,f])=>!f.review||Object.hasOwn(r.decisions,k))
+  if(ok) total++
+  $('cases').options[i].text=(ok?'✓ ':'')+c.id
+ }
+ $('status').textContent='已填写 '+total+' / '+list.length
+}
+function show(){
+ const c=list[$('cases').selectedIndex], left=$('source'), right=$('review')
+ const r=records[c.id]??={proposal_hash:c.fingerprint,reviewer,decisions:{},note:''}
+ left.replaceChildren();right.replaceChildren()
+ add(left,'h2',c.subject.prompt)
+ if(c.subject.card)add(left,'pre',pretty(c.subject.card))
+ for(const src of c.sources){add(left,'h3',src.id);add(left,'pre',src.body)}
+ add(right,'h2','待确认字段')
+ const detail=add(right,'details','')
+ add(detail,'summary','查看所有候选字段');add(detail,'pre',pretty(c.fields))
+ for(const [k,f] of Object.entries(c.fields)){
+  if(!f.review)continue
+  const box=add(right,'article','')
+  add(box,'b',k+(f.conflict?' · 存在分歧':''))
+  add(box,'pre',pretty(f.options))
+  const choices=f.generator||k==='cross_language_verified'?[['确认生成事实或跨语言必要性',f.value]]:Object.entries(f.options)
+  const select=add(box,'select','')
+  select.setAttribute('aria-label',k)
+  select.add(new Option('请选择依据',''))
+  choices.forEach(([name,v],i)=>{
+   select.add(new Option(name,String(i)))
+   if(pretty(r.decisions[k])===pretty(v))select.value=String(i)
+  })
+  select.onchange=()=>{if(select.value==='')delete r.decisions[k];else r.decisions[k]=choices[Number(select.value)][1];update()}
+ }
+ add(right,'h3','终审人')
+ const name=add(right,'input','');name.value=r.reviewer
+ name.oninput=()=>{reviewer=r.reviewer=name.value;update()}
+ add(right,'h3','核对依据与分歧处理')
+ const note=add(right,'textarea','');note.value=r.note;note.oninput=()=>{r.note=note.value;update()}
+ update();window.scrollTo(0,0)
+}
+$('cases').onchange=show
+$('next').onclick=()=>{$('cases').selectedIndex=($('cases').selectedIndex+1)%list.length;show()}
+$('save').onclick=()=>{
+ const a=document.createElement('a')
+ a.href=URL.createObjectURL(new Blob([pretty(records)],{type:'application/json'}))
+ a.download='acceptance-decisions.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000)
+}
+$('load').onchange=async event=>{
+ const file=event.target.files[0];if(!file)return
+ try{
+  const data=JSON.parse(await file.text())
+  for(const [id,row] of Object.entries(data)){
+   if(!row.proposal_hash||list.find(c=>c.id===id)?.fingerprint!==row.proposal_hash||
+    typeof row.reviewer!=='string'||typeof row.note!=='string'||!row.decisions||typeof row.decisions!=='object')throw Error()
+  }
+  if(confirm('用该文件替换当前页面的填写进度？')){records=data;show()}
+ }catch{alert('文件格式或提案版本不匹配。')}
+}
+show()
+</script></html>

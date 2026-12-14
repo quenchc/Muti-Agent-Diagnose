@@ -1,12 +1,14 @@
 import { Alert, App as AntApp, ConfigProvider } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
-import { StrictMode, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, StrictMode, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AuthScreen } from './Auth';
-import { Workbench } from './Workbench';
+import { Loading } from './ui';
 import { ApiError, api, errorMessage, sessionEvent } from './api';
 import type { Account } from './api';
 import './styles.css';
+
+const Workbench = lazy(() => import('./Workbench').then(({ Workbench }) => ({ default: Workbench })));
 
 const authStorageKey = 'cxo:auth-changed';
 const featureNames: Record<string, string> = {
@@ -160,13 +162,15 @@ function App() {
     {checking || !account || account.must_change_password
       ? <AuthScreen account={account} checking={checking} sessionError={sessionError} loggingOut={loggingOut}
           onAccount={updateAccount} onLogout={logout} />
-      : <Workbench key={`${account.id}:${revision}`} account={account} loggingOut={loggingOut} onLogout={logout} />}
+      : <Suspense fallback={<Loading />}><Workbench key={`${account.id}:${revision}`} account={account} loggingOut={loggingOut} onLogout={logout} /></Suspense>}
   </>;
 }
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <ConfigProvider locale={zhCN} theme={{ token: { colorPrimary: '#2059ac', borderRadius: 8, fontFamily: 'inherit' } }}>
+    <ConfigProvider locale={zhCN} theme={{ token: { colorPrimary: '#17685f', colorLink: '#15675f', colorText: '#172f37',
+      colorBorder: '#cbd9db', colorBgLayout: '#f4f7f7', borderRadius: 9,
+      controlHeight: 36, fontFamily: 'inherit' } }}>
       <AntApp><App /></AntApp>
     </ConfigProvider>
   </StrictMode>,

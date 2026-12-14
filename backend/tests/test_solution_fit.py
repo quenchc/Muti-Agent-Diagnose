@@ -475,3 +475,38 @@ def test_confirmed_task_resolves_authorized_evidence_and_freezes_report(
     after = execution_for(task["id"]).run_round().solution_fit
     assert after.recommendations == []
     assert all(ref.filename != "alpha-summary_project_filter.md" for ref in after.evidence.values())
+
+
+@pytest.mark.parametrize("status", ["no_result", "ok"])
+def test_catalog_evidence_limits_direct_reuse_without_erasing_supported_cells(status):
+    from app.modules.diagnosis.execution import DiagnosisRun
+    from app.modules.diagnosis.execution_types import DiagnosisInput, ToolResult, ToolScope
+    from app.modules.governance.extractor import _extract_solution_change
+
+    confirmed = card(
+        ("进度汇总", "required"), data_categories=["milestone"], expected_outputs=["reuse"]
+    )
+    source = candidate("alpha", ("cross_project_summary", scope(), "supported"))
+    request = DiagnosisInput(task_id=uuid4(), requirement_version_id=uuid4(), card=confirmed)
+
+    def execute(expert, call):
+        return ToolResult(
+            status=status if expert == "assets" else "ok",
+            scope=ToolScope(project_codes=["rd1"]),
+            data={"candidate_sources": [source.model_dump(mode="json")]}
+            if expert == "solutions"
+            else {},
+        )
+
+    result = DiagnosisRun(request, execute).run()
+    fit = result.solution_fit
+    validate_snapshot(fit)
+    assert fit.rows[0].cells["alpha"].status == "supported"
+    assert bool(fit.recommendations) == (status == "ok")
+    assert fit.candidates["alpha"].direct_reuse == (status == "ok")
+    assert _extract_solution_change(result).delivery_mode == (
+        "direct_reuse" if status == "ok" else "unknown"
+    )
+    if status != "ok":
+        assert any("目录" in message for message in fit.limitations)
+        assert result.clarification and "目录" in result.clarification

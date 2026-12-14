@@ -1,3 +1,4 @@
+from datetime import UTC
 from uuid import uuid4
 
 from pydantic import Field, ValidationError
@@ -141,7 +142,9 @@ def check_history(session, report_version_id):
         .where(report_checks.c.report_version_id == report_version_id)
         .order_by(checks.c.checked_at, checks.c.id)
     )
-    return [{"id": row.id, "checked_at": row.checked_at, **row.evidence} for row in rows]
+    return [
+        {"id": row.id, "checked_at": row.checked_at.astimezone(UTC), **row.evidence} for row in rows
+    ]
 
 
 def statistics_fields(manifest):

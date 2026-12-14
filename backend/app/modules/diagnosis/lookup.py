@@ -215,7 +215,9 @@ class LookupState:
         selected_assets = [
             call
             for call in assets
-            if not isinstance(call, CatalogCall) or "assets" in card.expected_outputs
+            if not isinstance(call, CatalogCall)
+            or "assets" in card.expected_outputs
+            or ("reuse" in card.expected_outputs and card.data_categories)
         ]
         self.assets = [
             LookupGap(
@@ -286,6 +288,24 @@ class LookupState:
                 self.card, self.first.requirement_version_id, self.sources.values(), self.limits
             )
 
+    def final_fit(self, gaps: list[LookupGap]) -> SolutionFit | None:
+        if not self.fit:
+            return None
+        pending = [
+            gap.label
+            for gap in gaps
+            if gap.expert == "assets" or gap.priority in ("permission", "review")
+        ]
+        if not pending:
+            return self.fit
+        fit = self.fit.model_copy(deep=True)
+        fit.pending_checks = list(dict.fromkeys(pending))
+        fit.limitations.append("直接复用仍需核实：" + "、".join(fit.pending_checks))
+        fit.recommendations = []
+        for candidate in fit.candidates.values():
+            candidate.direct_reuse = False
+        return fit
+
     def verified_policies(self) -> list[VerifiedPolicy]:
         return [
             VerifiedPolicy(target=gap, finding=finding)
@@ -333,7 +353,18 @@ class LookupState:
             )
 
     def pending(self) -> list[LookupGap]:
-        gaps = [*policy_targets(self.card), *self.assets]
+        # Keep catalog observations for candidates discovered in later rounds.
+        # Only request extra proof for an actual reuse recommendation unless
+        # the user explicitly requested the catalog itself.
+        require_catalog = "assets" in self.card.expected_outputs or bool(
+            self.fit and self.fit.recommendations
+        )
+        gaps = list(policy_targets(self.card))
+        gaps.extend(
+            gap
+            for gap in self.assets
+            if require_catalog or not isinstance(gap.asset_call, CatalogCall)
+        )
         for row in self.fit.rows if self.fit else ():
             for condition in row.conditions:
                 # An access rule is a separate check even if a candidate has a filtering feature.

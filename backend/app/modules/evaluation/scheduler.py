@@ -1,6 +1,7 @@
 """The scheduler mutex is transaction scoped. Remote work holds only a batch-local lock."""
 
 import json
+from collections import Counter
 from dataclasses import dataclass
 from decimal import Decimal
 from uuid import UUID
@@ -68,8 +69,7 @@ def prepare(session, actor, release_id, system_version, items, *, spending_limit
         raise invalid_input("案例与冻结清单不匹配")
     if release.split == "acceptance" and (
         selected != watches.keys()
-        or len(items) != 90
-        or sum(row["group"] == "qa" for row in items) != 60
+        or Counter(row["group"] for row in items) != {"qa": 60, "diagnosis": 30}
     ):
         raise invalid_input("独立验收须使用完整冻结清单")
     projects = sorted({p for token in selected for p in watches[token]["projects"]})

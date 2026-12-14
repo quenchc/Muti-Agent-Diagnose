@@ -1,4 +1,5 @@
 import re
+from contextlib import closing
 from io import BytesIO
 from pathlib import PurePosixPath
 
@@ -295,7 +296,7 @@ def attachment_text(filename, payload):
         with PDF_LOCK, PdfDocument(payload) as pdf:
             parts = []
             for page in pdf:
-                with page, page.get_textpage() as text:
+                with closing(page), closing(page.get_textpage()) as text:
                     parts.append(text.get_text_range()[:2000])
                 if sum(map(len, parts)) >= 4000:
                     break

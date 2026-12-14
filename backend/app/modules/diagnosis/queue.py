@@ -43,29 +43,23 @@ def _claim(lease):
     # two executors from acting on one diagnosis, including while canceled work drains.
     with session_scope() as session:
         session.execute(select(func.pg_advisory_xact_lock(731148, 300)))
+        # The claim mutex serializes promotions. When full, only an abandoned
+        # running task can be reclaimed. Leave the waiting backlog in PostgreSQL.
+        running = session.scalar(
+            select(func.count()).select_from(DiagnosisTask).where(DiagnosisTask.state == "running")
+        )
+        eligible = RUNNABLE if running < PARALLEL_DIAGNOSES else ("running",)
         candidates = session.execute(
-            select(DiagnosisTask.id, DiagnosisTask.state)
-            .where(DiagnosisTask.state.in_(RUNNABLE))
+            select(DiagnosisTask.id)
+            .where(DiagnosisTask.state.in_(eligible))
             .order_by(DiagnosisTask.queued_at, DiagnosisTask.id)
-        ).all()
-        for task_id, state in candidates:
-            if (
-                state == "queued"
-                and session.scalar(
-                    select(func.count())
-                    .select_from(DiagnosisTask)
-                    .where(
-                        DiagnosisTask.state == "running",
-                    )
-                )
-                >= PARALLEL_DIAGNOSES
-            ):
-                continue
+        ).scalars()
+        for task_id in candidates:
             key = func.hashtextextended(f"diagnosis-worker:{task_id}", 0)
             if not lease.scalar(select(func.pg_try_advisory_xact_lock(key))):
                 continue
             task = session.get(DiagnosisTask, task_id, with_for_update=True)
-            if task is None or task.state not in RUNNABLE:
+            if task is None or task.state not in eligible:
                 continue
             try:
                 actor, version = authority(session, task)

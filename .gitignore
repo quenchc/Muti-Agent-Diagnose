@@ -11,3 +11,11 @@ dist/
 .env.*
 !.env.example
 deploy/.cxo-runtime*
+/output/
+*.dpapi
+*.dump
+*.log
+*.tsbuildinfo
+coverage/
+.coverage
+htmlcov/

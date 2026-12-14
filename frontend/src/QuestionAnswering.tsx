@@ -58,16 +58,16 @@ type Conversation = Session & { questions: Question[] };
 const loadSessions = (signal: AbortSignal) => request<Session[]>(sessionsPath, { signal });
 const timestamp = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
-export function QuestionAnswering({ accountId, initialSessionId, onDiagnose }: {
-  accountId: string; initialSessionId?: string; onDiagnose: (intakeId: string, sessionId: string) => void;
+export function QuestionAnswering({ accountId, initialSessionId, initialProject, onDiagnose }: {
+  accountId: string; initialSessionId?: string; initialProject?: string; onDiagnose: (intakeId: string, sessionId: string) => void;
 }) {
   const sessions = useResource(loadSessions);
   const projects = useResource(api.projects);
   const [active, setActive] = useState(initialSessionId);
-  const [scope, setScope] = useState<string[]>([]);
+  const [scope, setScope] = useState<string[]>(initialProject ? [initialProject] : []);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string>();
-  const selected = active ?? sessions.data?.[0]?.id;
+  const selected = active ?? (initialProject ? undefined : sessions.data?.[0]?.id);
   const projectNames = new Map(projects.data?.map((project) => [project.code, project.name]));
 
   async function startSession() {
@@ -104,7 +104,7 @@ export function QuestionAnswering({ accountId, initialSessionId, onDiagnose }: {
     </section>
     {selected ? <ConversationPanel key={selected} id={selected} accountId={accountId}
       projectNames={projectNames} onDiagnose={(intakeId) => onDiagnose(intakeId, selected)} /> :
-      sessions.data && <div className="surface"><Empty description="新建会话后开始提问" /></div>}
+      sessions.data && <div className="surface"><Empty description={initialProject ? "已选项目，点击「新建会话」开始提问" : "新建会话后开始提问"} /></div>}
   </>;
 }
 

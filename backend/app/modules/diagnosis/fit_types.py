@@ -160,6 +160,7 @@ class Concept(FitModel):
 
 
 class SolutionFit(FitModel):
+    pending_checks: list[str] = Field(default_factory=list)
     requirement_version_id: UUID
     dimensions: dict[str, Dimension]
     rows: list[FitRow]

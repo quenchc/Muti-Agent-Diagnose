@@ -197,6 +197,13 @@ def _expert_graph(expert: ExpertName):
         try:
             ctx.ensure_active()
             proposed = ctx.propose(expert, state["request"], default) if ctx.propose else default
+            # Asset arguments are fully determined by the confirmed card. Never
+            # dispatch a model-added project, asset, rule or unrequested check.
+            if expert == "assets" and (
+                any(call not in default.calls for call in proposed.calls)
+                or any(call not in proposed.calls for call in default.calls)
+            ):
+                proposed = default
         except DispatchBlocked as exc:
             required = None if exc.required is None else str(exc.required)
             ctx.pause(exc)
@@ -504,7 +511,7 @@ class DiagnosisRun:
                         break
             result = DiagnosisResult(
                 initial=first,
-                solution_fit=state.fit,
+                solution_fit=state.final_fit(gaps),
                 pause_reason=pause_reason,
                 required_reservation=required_reservation,
                 reservation_ceilings=reservation_ceilings,
@@ -615,6 +622,8 @@ def _model_plan(
     before_reservation=None,
 ):
     allowed = [name for name, tool in TOOLS.items() if expert in tool.experts]
+    if expert == "assets":
+        allowed = list(dict.fromkeys(call.tool for call in default.calls))
     payload = {
         "assignment": ASSIGNMENTS[expert],
         "allowed_tools": allowed,

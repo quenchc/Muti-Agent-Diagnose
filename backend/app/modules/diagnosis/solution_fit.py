@@ -378,7 +378,7 @@ def _summary(rows, candidates):
                     candidate=code,
                     required=required,
                     advantages=advantages,
-                    reason="已核实满足全部必需条件",
+                    reason="已有能力依据支持矩阵中的必需项，适用范围以所列项目和证据为准",
                 )
             )
     for item in recommendations if len(recommendations) > 1 else ():
@@ -594,8 +594,10 @@ def validate_snapshot(fit: SolutionFit) -> None:
         if not candidate.sources:
             raise ValueError("候选方案须提供发现依据")
         sources(candidate.sources, code)
-        direct = bool(required) and all(
-            rows[number].cells[code].status == "supported" for number in required
+        direct = (
+            not fit.pending_checks
+            and bool(required)
+            and all(rows[number].cells[code].status == "supported" for number in required)
         )
         if candidate.direct_reuse != direct:
             raise ValueError("直接复用必须核实全部必需条件")
