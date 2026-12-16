@@ -22,7 +22,23 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.database import session_scope
 from app.modules.assets.batch_store import read_manifest
 from app.modules.diagnosis import progress, versioning
-from app.modules.diagnosis.execution_tools import TOOLS, assessed_assets, execute_tool, unavailable
+from app.modules.diagnosis.agent_contracts import (
+    DOMAIN_GRAPH,
+    SOLUTION_GRAPH,
+    STATE_KEY,
+    SharedState,
+    Simulation,
+    profile,
+)
+from app.modules.diagnosis.domain_agents import DomainRun, DomainState
+from app.modules.diagnosis.domain_tools import EXTRA_TOOLS
+from app.modules.diagnosis.execution_tools import (
+    TOOLS,
+    assessed_assets,
+    execute_domain_tool,
+    execute_tool,
+    unavailable,
+)
 from app.modules.diagnosis.execution_types import (
     CatalogCall,
     DiagnosisInput,
@@ -53,6 +69,7 @@ from app.modules.diagnosis.models import DiagnosisTask, Intake
 from app.modules.diagnosis.progress import ExpertName, ToolStatus
 from app.modules.diagnosis.reliability import DurableExecution, evaluation_corpus_id
 from app.modules.diagnosis.service import request_clarification
+from app.modules.diagnosis.solution_agent import DecisionLoop, SolutionState, Strategy
 from app.modules.diagnosis.solution_fit import assess
 from app.modules.identity.errors import IdentityError, not_found
 from app.modules.models.deepseek import DeepSeekGateway, GatewayError, Message
@@ -670,14 +687,89 @@ def _model_plan(
     return asyncio.run(respond())
 
 
+@dataclass
+class SolutionRun:
+    request: DiagnosisInput
+    lookup: Callable
+    decide: Callable | None = None
+
+    def run(self, *, checkpoint=None):
+        loop = DecisionLoop(self.request, self.lookup, self.decide, checkpoint)
+        graph = StateGraph(dict)
+
+        def node(operation):
+            def apply(_state):
+                operation()
+                return {"stop": loop.stop}
+
+            return apply
+
+        stages = ["context", "decide", "validate", "execute", "observe"]
+        for name in stages:
+            graph.add_node(name, node(getattr(loop, name)))
+        graph.add_edge(START, stages[0])
+        for name, successor in zip(stages, stages[1:] + stages[:1], strict=True):
+            graph.add_conditional_edges(
+                name, lambda state: bool(state["stop"]), {True: END, False: successor}
+            )
+        graph.compile().invoke({}, config={"recursion_limit": 32})
+        return loop.finish()
+
+
+def _solution_decision(request, durable, graph_version, context):
+    snapshot = dict(context, requirement_version_id=str(request.requirement_version_id))
+    call_id = durable.plan_id(
+        "solutions",
+        graph_version=graph_version,
+        subtask="fit",
+        step=context["step"],
+        snapshot=snapshot,
+    )
+
+    def guard():
+        with session_scope() as session:
+            task, actor, version = durable.verify(session)
+            durable.check_inputs(session, task, actor, version)
+
+    async def respond():
+        guard()
+        async with httpx2.AsyncClient(trust_env=False) as client:
+            gateway = DeepSeekGateway(
+                os.environ.get("DEEPSEEK_API_KEY", ""),
+                PostgresLedger(
+                    dispatch_guard=guard, connection_dispatch_guard=durable.dispatch_guard
+                ),
+                client,
+            )
+            result = await gateway.respond(
+                CallScope(call_id, str(request.task_id), "diagnosis"),
+                [
+                    Message(
+                        "system",
+                        "只从 available 选择一个知识检索策略。initial 首查，interface 接口，"
+                        "isolation 权限隔离，verify 核对版本，alternate 换词。",
+                    ),
+                    Message("user", json.dumps(context, ensure_ascii=False)),
+                ],
+                max_output_tokens=128,
+                schema=Strategy,
+                durable=True,
+                on_retry=durable.retry_progress,
+            )
+            return result.structured
+
+    return asyncio.run(respond())
+
+
 def execution_for(
     task_id: UUID | str, *, use_model: bool = False, durable: DurableExecution | None = None
-) -> DiagnosisRun:
+) -> DiagnosisRun | Simulation | SolutionRun | DomainRun:
     """Trusted worker entry. Identity, projects, and data versions come from the confirmed task."""
     task_id = UUID(str(task_id))
     with session_scope() as session:
         _, version = _authorized(session, task_id)
         task = session.get(DiagnosisTask, task_id)
+        config = profile(task.progress)
         corpus_id = evaluation_corpus_id(session, task)
         options = {"corpus_id": corpus_id} if corpus_id is not None else {}
         request = DiagnosisInput(
@@ -688,6 +780,18 @@ def execution_for(
             if durable
             else [],
         )
+        if config.mode == "collaborative":
+            state_type = {SOLUTION_GRAPH: SolutionState, DOMAIN_GRAPH: DomainState}.get(
+                config.graph_version, SharedState
+            )
+            state = (
+                state_type.model_validate(task.progress[STATE_KEY])
+                if STATE_KEY in task.progress
+                else state_type(task_id=task_id, requirement_version_id=version.id)
+            )
+            state.check(request)
+            if state_type is SharedState:
+                return Simulation(request, state)
 
     def authorize(runnable):
         with session_scope() as session:
@@ -700,10 +804,12 @@ def execution_for(
         def invoke(session, actor_id, current):
             manifest = (
                 read_manifest(session, actor_id, current.project_codes, current.data_batch_id)
-                if current.data_batch_id
+                if current.data_batch_id and (config.mode == "legacy" or expert == "assets")
                 else None
             )
             args = (session, actor_id, request, manifest, expert, call)
+            if config.graph_version == DOMAIN_GRAPH and call.tool in EXTRA_TOOLS:
+                return execute_domain_tool(*args)
             if target:
                 return execute_tool(*args, target=target, **options)
             if retrieved_only:
@@ -711,7 +817,8 @@ def execution_for(
             return execute_tool(*args, **options)
 
         if durable:
-            return durable.call(expert, call, target, run.next_round - 1, invoke)
+            number = 0 if config.mode == "collaborative" else run.next_round - 1
+            return durable.call(expert, call, target, number, invoke)
         try:
             with session_scope() as session:
                 actor_id, current = _authorized(session, task_id)
@@ -720,6 +827,25 @@ def execution_for(
             return unavailable("forbidden", "任务状态或资料授权范围已变化")
         except SQLAlchemyError:
             return unavailable("failed", "工具执行失败")
+
+    if config.graph_version in {SOLUTION_GRAPH, DOMAIN_GRAPH}:
+        if use_model and not durable:
+            raise ValueError("方案决策需要持久化调用台账")
+        solutions = SolutionRun(
+            request,
+            partial(run_tool, "solutions", retrieved_only=True),
+            partial(_solution_decision, request, durable, config.graph_version)
+            if use_model
+            else None,
+        )
+        if config.graph_version == DOMAIN_GRAPH:
+            return DomainRun(
+                solutions,
+                _asset_calls(request.card, all_projects=True),
+                run_tool,
+                MAX_TOOLS_PER_EXPERT,
+            )
+        return solutions
 
     def publish_progress(result):
         with session_scope() as session:

@@ -7,18 +7,22 @@ from random import uniform
 from time import sleep
 from uuid import UUID, uuid5
 
-from sqlalchemy import Date, cast, func, select
+from sqlalchemy import Date, cast, func, select, tuple_
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from app.database import session_scope
 from app.modules.assets.batch_store import read_manifest
 from app.modules.assets.preview import configs, list_asset_versions
+from app.modules.assets.quality_rule_tables import catalogs
 from app.modules.assets.quality_rules import RULE_VERSION
 from app.modules.diagnosis import progress, versioning
+from app.modules.diagnosis.agent_contracts import CONFIG_KEY, DOMAIN_GRAPH
+from app.modules.diagnosis.domain_tools import EXTRA_TOOLS
 from app.modules.diagnosis.execution_types import ToolResult, ToolScope
 from app.modules.diagnosis.models import DiagnosisCall, DiagnosisTask, Intake
 from app.modules.identity.access import readable_fields
 from app.modules.identity.errors import IdentityError, not_found
+from app.modules.identity.models import ProjectField
 from app.modules.knowledge.index_models import KnowledgeChunk, KnowledgeIndex, KnowledgeTerm
 from app.modules.knowledge.service import published_scope
 from app.modules.knowledge.source_models import SourceRule, SourceStatement
@@ -232,6 +236,36 @@ def capture_inputs(session, actor, version, task):
         require_replayable(session, actor, corpus_id, projects)
     knowledge = _knowledge_inputs(session, actor, projects, corpus_id)
     assets = _asset_inputs(session, actor, projects, manifest, card)
+    if (task.progress.get(CONFIG_KEY) or {}).get("graph_version") == DOMAIN_GRAPH:
+        # Newly restricted template fields may have been implicit before registration.
+        # The list of explicit grants alone would not detect that transition.
+        sensitive = (
+            session.execute(
+                select(ProjectField.project_code, ProjectField.code)
+                .where(
+                    ProjectField.project_code.in_(projects),
+                    ProjectField.sensitivity == "restricted",
+                )
+                .order_by(ProjectField.project_code, ProjectField.code)
+            )
+            .tuples()
+            .all()
+        )
+        pins = (
+            [(name, item["version"]) for name, item in manifest["assets"].items()]
+            if manifest
+            else []
+        )
+        c = catalogs.c
+        field_catalogs = session.execute(
+            select(c.asset, c.version, c.project_code, c.data)
+            .where(c.project_code.in_(projects), tuple_(c.asset, c.version).in_(pins))
+            .order_by(c.asset, c.version, c.project_code)
+        )
+        policy = _fingerprint(
+            ([tuple(row) for row in sensitive], [tuple(row) for row in field_catalogs])
+        )
+        assets = {name: _fingerprint((value, policy)) for name, value in assets.items()}
     return {
         "solutions": knowledge["capability"],
         "compliance": knowledge["access"],
@@ -299,7 +333,31 @@ class DurableExecution:
         if current != ("running", self.generation, self.lease):
             raise IdentityError("task_state_changed", "当前诊断已停止派发", 409)
 
-    def plan_id(self, expert, default):
+    def plan_id(
+        self, expert, default=None, *, graph_version=None, subtask=None, step=None, snapshot=None
+    ):
+        if graph_version is not None:
+            if (
+                default is not None
+                or not subtask
+                or type(step) is not int
+                or step < 0
+                or snapshot is None
+            ):
+                raise ValueError("Missing decision identity")
+            key = _fingerprint(
+                (
+                    graph_version,
+                    expert,
+                    subtask,
+                    step,
+                    snapshot,
+                    self.inputs[expert],
+                    self.inputs["clarifications"],
+                    self.inputs["model"],
+                )
+            )
+            return uuid5(self.task_id, f"agent-decision:{key}")
         # Model plans use the confirmed request, default tools and accepted replies.
         key = _fingerprint(
             (
@@ -320,6 +378,8 @@ class DurableExecution:
 
     def call(self, expert, call, target, round_number, execute):
         domain = expert if call.tool == "knowledge" else call.tool
+        if domain in EXTRA_TOOLS:
+            domain = "catalog"
         key = _fingerprint(
             (
                 round_number,
@@ -400,7 +460,9 @@ class DurableExecution:
                     task,
                     progress.Tool(
                         expert=expert,
-                        tool="assets" if call.tool in {"preview", "catalog"} else call.tool,
+                        tool="assets"
+                        if call.tool in {"preview", "catalog"} | EXTRA_TOOLS
+                        else call.tool,
                         status=result.status,
                         evidence=[
                             ref

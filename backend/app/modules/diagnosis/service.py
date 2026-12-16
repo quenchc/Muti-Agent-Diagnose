@@ -1,4 +1,5 @@
 import hashlib
+import os
 import re
 from decimal import Decimal
 from uuid import UUID, uuid4
@@ -8,6 +9,7 @@ from sqlalchemy import func, select, text
 
 from app.modules.assets import batch_store
 from app.modules.diagnosis import attachments, extraction, progress, versioning
+from app.modules.diagnosis.agent_contracts import CONFIG_KEY, new_profile
 from app.modules.diagnosis.models import DiagnosisTask, Intake
 from app.modules.diagnosis.schemas import Audience, Card, Item
 from app.modules.identity.errors import IdentityError, invalid_input, not_found
@@ -505,8 +507,19 @@ def submit(session, actor_id, intake_id, revision):
         version = resources.confirm_requirement(
             session, actor_id, draft.requirement_id, draft.revision
         )
+    try:
+        profile = new_profile(
+            os.environ.get("CXO_DIAGNOSIS_MODE", "legacy"),
+            solutions=os.environ.get("CXO_SOLUTION_AGENT") == "1",
+            domains=os.environ.get("CXO_DOMAIN_AGENTS") == "1",
+        )
+    except ValidationError as exc:
+        raise IdentityError("invalid_execution_mode", "诊断执行模式配置无效", 503) from exc
     task = DiagnosisTask(
-        intake_id=intake.id, requirement_version_id=version.id, submitted_revision=revision
+        intake_id=intake.id,
+        requirement_version_id=version.id,
+        submitted_revision=revision,
+        progress={CONFIG_KEY: profile.model_dump(mode="json")},
     )
     session.add(task)
     session.flush()

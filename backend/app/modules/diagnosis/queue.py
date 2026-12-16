@@ -8,8 +8,17 @@ from sqlalchemy.exc import OperationalError
 
 from app.database import session_scope
 from app.modules.diagnosis import progress, service, versioning
-from app.modules.diagnosis.execution import execution_for
+from app.modules.diagnosis.agent_contracts import (
+    DOMAIN_GRAPH,
+    SOLUTION_GRAPH,
+    STATE_KEY,
+    Simulation,
+    profile,
+)
+from app.modules.diagnosis.domain_agents import DomainRun, record_governance
+from app.modules.diagnosis.execution import SolutionRun, execution_for
 from app.modules.diagnosis.execution_types import QualityRef
+from app.modules.diagnosis.fit_sources import require_fit_access, require_lookup_access
 from app.modules.diagnosis.models import DiagnosisTask
 from app.modules.diagnosis.reliability import (
     DurableExecution,
@@ -24,7 +33,7 @@ from app.modules.governance.review_service import start_review_for_report
 from app.modules.governance.rules_service import evaluate_governance
 from app.modules.identity.errors import IdentityError
 from app.modules.knowledge.source_selection import resolve_project_sources
-from app.modules.models.ledger import PostgresLedger
+from app.modules.models.ledger import DispatchBlocked, PostgresLedger
 from app.modules.operations import maintenance, technical_logs
 from app.modules.resources.models import ReportVersion
 from app.modules.resources.service import publish_report
@@ -340,6 +349,77 @@ def _perform(execution):
         run = execution_for(
             execution.task_id, use_model=bool(os.environ.get("DEEPSEEK_API_KEY")), durable=execution
         )
+        if isinstance(run, (Simulation, SolutionRun, DomainRun)):
+            try:
+                result = run.run(checkpoint=maintenance.diagnosis_checkpoint)
+            except DispatchBlocked as exc:
+                with session_scope() as session:
+                    task, _, _ = execution.verify(session, lock=True)
+                    reason = LEDGER_PAUSES.get(str(exc))
+                    if reason:
+                        task.progress = task.progress | {
+                            "_budget_required": str(exc.required or 0),
+                            "_budget_ceilings": exc.ceilings,
+                        }
+                    progress.append(
+                        session,
+                        task,
+                        progress.Status(
+                            state="paused" if reason else "incomplete",
+                            reason=reason or "execution_error",
+                        ),
+                    )
+                return
+            solutions = isinstance(run, (SolutionRun, DomainRun))
+            snapshot = result.shared if solutions else result
+            with session_scope() as session:
+                task, actor, version = execution.verify(session, lock=True)
+                execution.check_inputs(session, task, actor, version)
+                expected = SOLUTION_GRAPH if solutions else "collaborative-mock-v1"
+                if isinstance(run, DomainRun):
+                    expected = DOMAIN_GRAPH
+                if profile(task.progress).graph_version != expected:
+                    raise ValueError("执行模式已改变")
+                if solutions:
+                    require_fit_access(session, actor, result.fit, version.project_codes)
+                if isinstance(run, DomainRun):
+                    require_lookup_access(
+                        session,
+                        actor,
+                        result.diagnosis.lookup,
+                        version.project_codes,
+                        batch_id=version.data_batch_id,
+                    )
+                    card = versioning.card_for(version)
+                    today = session.scalar(
+                        select(cast(func.timezone("Asia/Shanghai", func.now()), Date))
+                    )
+                    sources = jsonable_encoder(
+                        resolve_project_sources(
+                            session,
+                            actor,
+                            card.project_codes,
+                            today,
+                            corpus_id=evaluation_corpus_id(session, task),
+                        )
+                    )
+                    facts = extract_facts_from_diagnosis(
+                        session, card, result.diagnosis, source_resolutions=sources
+                    )
+                    governance = evaluate_governance(session, actor, facts, submitter_id=actor)
+                    record_governance(snapshot.domain, governance)
+                task.progress = task.progress | {STATE_KEY: snapshot.model_dump(mode="json")}
+                reason = "incomplete_evidence"
+                if solutions:
+                    reason = {
+                        "forbidden": "permissions",
+                        "failed": "temporary_failure",
+                        "invalid_action": "execution_error",
+                        "model_failure": "temporary_failure",
+                        "invalid_evidence": "execution_error",
+                    }.get(result.stop, reason)
+                progress.append(session, task, progress.Status(state="incomplete", reason=reason))
+            return
         _finish(execution, run.run(checkpoint=maintenance.diagnosis_checkpoint))
     except maintenance.MaintenancePause as exc:
         # Leave the same task, generation and checkpoints for the normal queue pickup.

@@ -6,12 +6,18 @@ from pydantic import ValidationError
 from pydantic_core import to_jsonable_python
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.modules.assets import batch_tools
+from app.modules.assets import batch_store, batch_tools
 from app.modules.assets.delivery_models import CustomPeriod, Month, Quarter
 from app.modules.assets.preview import list_asset_versions
 from app.modules.assets.quality_admin_models import Snapshot
 from app.modules.assets.quality_rule_validation import field_scopes
 from app.modules.assets.template_schema import LABELS
+from app.modules.diagnosis.domain_tools import (
+    AggregateCall,
+    MappingCall,
+    MetadataCall,
+    inspect_asset,
+)
 from app.modules.diagnosis.execution_types import (
     AssetRef,
     CatalogCall,
@@ -292,6 +298,35 @@ TOOLS: dict[ToolName, RegisteredTool] = {
     "quality": RegisteredTool(frozenset({"assets"}), quality),
     "statistics": RegisteredTool(frozenset({"assets"}), statistics),
 }
+
+
+def execute_domain_tool(session, actor_id, request, manifest, expert, call):
+    """Only invoked from the pinned domain graph, outside the legacy plan schema."""
+    card = request.card
+    if (
+        expert != "assets"
+        or not isinstance(call, (MetadataCall, MappingCall, AggregateCall))
+        or not card.project_codes
+        or call.asset not in assessed_assets(card)
+        or (isinstance(call, AggregateCall) and not card.needs_delivery_rate)
+    ):
+        return unavailable("forbidden", "未授权的专家、资产或指标")
+    if not manifest or not card.batch_id:
+        return unavailable("insufficient", "未确认数据批次，缺少生产依据")
+    try:
+        with session.begin_nested():
+            current = batch_store.read_manifest(
+                session, actor_id, card.project_codes, card.batch_id
+            )
+            if current != manifest:
+                return unavailable("forbidden", "批次、范围或版本不匹配")
+            if current["kind"] != "ordinary":
+                return unavailable("insufficient", "异常检查批次不能作为生产依据")
+            return inspect_asset(session, actor_id, current, call)
+    except IdentityError:
+        return unavailable("forbidden", "无权核验该项目、字段或版本")
+    except SQLAlchemyError as error:
+        return unavailable("failed", "工具执行失败", retryable=transient(error))
 
 
 def execute_tool(
