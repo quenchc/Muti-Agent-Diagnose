@@ -56,9 +56,75 @@ def test_single_capability_preserves_limits(scope, blocked):
             break
     assert board.phase == "done"
     assert RISK_PENDING in board.domain.gaps
-    assert bool(board.fit.recommendations) is not blocked
-    assert bool(board.fit.pending_checks) is blocked
-    validate_snapshot(board.fit)
+    fit = run.single_diagnosis(None).solution_fit
+    assert bool(fit.recommendations) is not blocked
+    assert RISK_PENDING in fit.pending_checks
+    assert not fit.candidates["bi"].direct_reuse
+    validate_snapshot(fit)
+
+
+@pytest.mark.parametrize(
+    "status,scope,allowed",
+    [
+        ("insufficient", "研发复盘", True),
+        ("forbidden", "研发复盘", False),
+        ("insufficient", "仅限内部查看", False),
+    ],
+)
+def test_technical_suggestion_never_authorizes_data(status, scope, allowed):
+    from app.modules.diagnosis.domain_agents import RISK_PENDING
+    from app.modules.diagnosis.revisions import RevisionBoard, RevisionRun
+    from app.modules.diagnosis.schemas import Card, Item
+
+    req = request("D01", {"required": False})
+    req.card = Card(
+        project_codes=["rd1"],
+        scope_text=scope,
+        expected_outputs=["reuse"],
+        data_categories=["milestone"],
+        items=[Item(text="系统集成", priority="required")],
+    )
+
+    def invoke(expert, call):
+        state = {"metadata": status, "catalog": "no_result", "knowledge": "ok"}[call.tool]
+        return ToolResult(status=state, scope=ToolScope(project_codes=["rd1"]))
+
+    domains = DomainRun(
+        SolutionRun(req, lambda call: observation(req), None), _asset_calls(req.card), invoke, 8
+    )
+    board = RevisionBoard(task_id=req.task_id, requirement_version_id=req.requirement_version_id)
+    run = RevisionRun(domains, board, {})
+    for _ in range(8):
+        if run.run():
+            board.domain.gaps.append(RISK_PENDING)
+            run.record_review()
+        if board.phase == "done":
+            break
+    fit = run.single_diagnosis(None).solution_fit
+    assert bool(fit.recommendations) is allowed
+    assert fit.pending_checks and not fit.candidates["bi"].direct_reuse
+    assert board.domain.gaps and not board.fit.recommendations
+    validate_snapshot(fit)
+    if allowed:
+        assert fit.recommendations[0].technical_only
+        from datetime import UTC, datetime
+        from types import SimpleNamespace
+
+        from app.modules.evaluation.adapters import capture_report
+
+        result = run.single_diagnosis(None)
+        report = SimpleNamespace(
+            sections=result.report_sections(),
+            id=uid("report"),
+            created_at=datetime.now(UTC),
+            requirement_version_id=req.requirement_version_id,
+        )
+        captured = capture_report(report, result, state="incomplete_evidence", behavior="partial")
+        assert "asset:bi" in captured.conclusions
+        assert captured.behavior == "partial"
+        fit.recommendations[0].technical_only = False
+        with pytest.raises(ValueError):
+            validate_snapshot(fit)
 
 
 def scripted_domains(req, case, calls, mutate=None):

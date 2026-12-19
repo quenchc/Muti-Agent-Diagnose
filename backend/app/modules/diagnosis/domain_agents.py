@@ -58,6 +58,9 @@ class Check:
     call: ToolCall | MetadataCall | MappingCall | AggregateCall
     result: ToolResult
 
+    def gap(self):
+        return f"{_label(self.call)}：{self.result.status} " + "、".join(self.result.limitations)
+
     def summary(self):
         result = self.result
         entry = dict(
@@ -67,6 +70,8 @@ class Check:
             refs=[r.model_dump(mode="json", exclude={"row_ref"}) for r in result.evidence_refs],
             limitations=result.limitations,
         )
+        if self.call.tool in {"metadata", "catalog"} and result.status != "ok":
+            entry["gap"] = self.gap()
         if self.call.tool in EXTRA_TOOLS:
             entry["facts"] = result.data
         elif self.call.tool == "preview":
@@ -116,7 +121,7 @@ def run_assets(request, required, invoke, limit=8, checkpoint=None, *, state=Non
         result = invoke("assets", call)
         checks.append(Check(call, result))
         if result.status != "ok":
-            gaps.append(f"{_label(call)}：{result.status} " + "、".join(result.limitations))
+            gaps.append(checks[-1].gap())
         if call.tool == "catalog":
             if result.status == "forbidden":
                 break

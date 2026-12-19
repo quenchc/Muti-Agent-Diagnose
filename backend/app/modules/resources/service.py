@@ -455,6 +455,20 @@ def publish_report(
             requirement.projects,
             card=card,
         )
+        if any(
+            isinstance(item, dict) and item.get("technical_only")
+            for item in (sections["solution_fit"] or {}).get("recommendations", [])
+        ):
+            from app.modules.diagnosis.revisions import constraint_checks, technical_scope
+
+            if (
+                diagnosis_status != "incomplete"
+                or original_fit is not None
+                or requirement_version.data_batch_id
+                or not technical_scope(card)
+                or constraint_checks(card)
+            ):
+                raise invalid_input("技术匹配建议不能作为已完成的数据落地方案")
     if "targeted_lookup" in sections:
         from app.modules.diagnosis.fit_sources import check_report_lookup
 

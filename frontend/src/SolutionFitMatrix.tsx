@@ -72,9 +72,10 @@ export function SolutionFitMatrix({ fit, version, recheck, onReadClause, revised
     {error && <p className="fit-print" role="alert">{error}</p>}
     <section className="fit-summary" aria-label="推荐摘要">
       <h3>推荐摘要</h3>
-      {fit.recommendations.length === 0 && <p>当前证据尚未核实可直接复用的方案。</p>}
+      {!fit.recommendations.some(item => !item.technical_only) && <p>当前证据尚未核实可直接复用的方案。</p>}
+      {!!fit.pending_checks?.length && <p>落地前仍需核实：{fit.pending_checks.join('、')}</p>}
       {fit.recommendations.map((item) => <div key={item.candidate} className="fit-summary-line">
-        <p><strong>{item.candidate}</strong>{' '}{item.reason}。 <RowLinks fit={fit} numbers={item.required} /></p>
+        <p><strong>{item.technical_only && '技术匹配 · '}{item.candidate}</strong>{' '}{item.reason}。 <RowLinks fit={fit} numbers={item.required} /></p>
         {item.advantages.map(({ number, label, evidence, measures }) => <div key={`${number}/${label}`}>
           {label}{measures.length > 0 && <> · {measures.map(({ scope, metric }) =>
             metric ? `${scopeLabel(scope)} ${metricLabel(metric)}` : '').filter(Boolean).join('、')}</>}

@@ -134,6 +134,7 @@ class FitCandidate(FitModel):
 
 
 class ReuseSuggestion(FitModel):
+    technical_only: bool = False
     candidate: str
     reason: str
     required: list[str]

@@ -681,6 +681,7 @@ def build_structured_snapshot(
 
         recs = solution_fit.get("recommendations") or []
         if recs:
+            direct = diagnosis_status == "complete" and not solution_fit.get("pending_checks")
             rec_details = []
             rec_codes: list[str] = []
             for rec in recs:
@@ -696,18 +697,14 @@ def build_structured_snapshot(
                         for ev_id in adv.get("evidence") or []:
                             if ev_id in fit_evidence_code_map:
                                 rec_codes.append(fit_evidence_code_map[ev_id])
+            if solution_fit.get("pending_checks"):
+                rec_details.append("落地前仍需核实：" + "、".join(solution_fit["pending_checks"]))
             ch3_blocks.append(
                 _block(
                     "ai_analysis",
-                    "可直接复用方案推荐"
-                    if diagnosis_status == "complete"
-                    else "技术能力匹配建议（待核实）",
+                    "可直接复用方案推荐" if direct else "技术能力匹配建议（待核实）",
                     summary=f"已基于核实依据识别 {len(recs)} 个推荐复用候选方案。"
-                    + (
-                        ""
-                        if diagnosis_status == "complete"
-                        else "仅限已核实的需求范围，不代表实施批准或数据授权。"
-                    ),
+                    + ("" if direct else "仅限已核实的需求范围，不代表实施批准或数据授权。"),
                     details=rec_details,
                     evidence_codes=list(dict.fromkeys(rec_codes)),
                 )

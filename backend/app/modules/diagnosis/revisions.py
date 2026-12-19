@@ -29,7 +29,7 @@ from app.modules.diagnosis.solution_agent import (
     _missing,
     _verified_sources,
 )
-from app.modules.diagnosis.solution_fit import assess, requirements
+from app.modules.diagnosis.solution_fit import assess, requirements, technical_suggestions
 from app.modules.governance.extractor import extract_facts_from_diagnosis
 
 DETAIL = "明细授权不足，不能直接复用"
@@ -89,12 +89,11 @@ def _detail(card):
     ]
 
 
-def capability_only(card):
-    """No asset checks or operational permissions are being requested."""
+def technical_scope(card):
+    """The requested recommendation is about capability, not data access."""
     scope = " ".join([card.goal, card.scope_text, card.audience_context])
     return (
         not card.batch_id
-        and not assessed_assets(card)
         and not card.across_projects
         and len(card.project_codes) == 1
         and not card.audiences
@@ -196,7 +195,40 @@ def _aggregate(card, checks):
 
 
 class RevisionRun(CollaborationRun):
-    capability_only = staticmethod(capability_only)
+    def capability_only(self, card):
+        return technical_scope(card) and not assessed_assets(card)
+
+    def report_fit(self, card):
+        board = self.board
+        fit = board.fit.model_copy(deep=True)
+        if (
+            not technical_scope(card)
+            or constraint_checks(card)
+            or board.solution.stop != "sufficient"
+            or board.lookup.unresolved
+            or board.domain.manual_review
+            or board.domain.review_roles
+            or not fit.pending_checks
+            or board.question
+            or board.resource_limit
+        ):
+            return fit
+        # No permission or mapping failure can be downgraded to a deployment caveat.
+        allowed = {RISK_PENDING}
+        for check in board.domain.checks:
+            tool, status = check["tool"], check["status"]
+            if tool == "catalog" and status == "ok":
+                continue
+            if not (
+                (tool == "catalog" and status in {"no_result", "insufficient"})
+                or (tool == "metadata" and status == "insufficient")
+            ):
+                return fit
+            if check.get("gap"):
+                allowed.add(check["gap"])
+        if set(fit.pending_checks) <= allowed:
+            fit.recommendations = technical_suggestions(fit)
+        return fit
 
     def request_mapping(self, diagnosis=None):
         req = self.domains.solutions.request
@@ -260,13 +292,14 @@ class RevisionRun(CollaborationRun):
 
         b = self.board
         req = self.domains.solutions.request
+        fit = self.report_fit(req.card)
         result = DiagnosisResult(
             initial=RoundResult(
                 task_id=req.task_id,
                 requirement_version_id=req.requirement_version_id,
                 round_number=0,
                 status="insufficient" if b.fit.pending_checks else "ready",
-                solution_fit=b.fit,
+                solution_fit=fit,
                 experts={
                     "assets": ExpertResult(
                         status="insufficient" if b.asset_gaps else "ok",
@@ -275,7 +308,7 @@ class RevisionRun(CollaborationRun):
                     ),
                 },
             ),
-            solution_fit=b.fit,
+            solution_fit=fit,
             lookup=b.lookup,
         )
         # Only resolve calls recorded by this board, never older attempts on the same task.
@@ -437,13 +470,8 @@ class RevisionRun(CollaborationRun):
         plan.manual_review = report.manual_review
         plan.rule_versions = report.rule_versions
         plan.risk_level = report.risk_level
-        blockers = report.gaps
-        if capability_only(self.domains.solutions.request.card):
-            blockers = [g for g in blockers if g != RISK_PENDING]
-            if RISK_PENDING in report.gaps and RISK_PENDING not in b.asset_gaps:
-                b.asset_gaps.append(RISK_PENDING)
-        if blockers:
-            _block(b.fit, *blockers)
+        if report.gaps:
+            _block(b.fit, *report.gaps)
         plan.fit = b.fit.model_copy(deep=True)
 
     def route(self, req):

@@ -528,6 +528,34 @@ def assess(
     )
 
 
+TECHNICAL_REASON = (
+    "建议作为技术匹配候选。已核实必需能力，未确认数据落地条件，不能直接复用或据此授权"
+)
+
+
+def technical_suggestions(fit: SolutionFit) -> list[ReuseSuggestion]:
+    required = [row for row in fit.rows if row.priority == "required"]
+    if not required or not fit.pending_checks:
+        return []
+    return [
+        ReuseSuggestion(
+            technical_only=True,
+            candidate=code,
+            reason=TECHNICAL_REASON,
+            required=[row.number for row in required],
+            advantages=[],
+        )
+        for code in fit.candidates
+        if all(row.cells[code].status == "supported" for row in required)
+        and not any(
+            scope.conflict
+            for row in fit.rows
+            for part in row.cells[code].conditions
+            for scope in part.scopes
+        )
+    ]
+
+
 def validate_snapshot(fit: SolutionFit) -> None:
     rows = {row.number: row for row in fit.rows}
     codes = set(fit.candidates)
@@ -606,7 +634,10 @@ def validate_snapshot(fit: SolutionFit) -> None:
                 raise ValueError("推荐理由须对应需求和证据")
             sources(strength.evidence, code)
     recommended = {code for code, item in fit.candidates.items() if item.direct_reuse}
-    if {item.candidate for item in fit.recommendations} != recommended:
+    technical = [item for item in fit.recommendations if item.technical_only]
+    if technical and technical != technical_suggestions(fit):
+        raise ValueError("技术推荐必须保留待核实条件并有完整能力依据")
+    if {item.candidate for item in fit.recommendations if not item.technical_only} != recommended:
         raise ValueError("方案推荐与矩阵结论不一致")
     for item in fit.recommendations:
         if set(item.required) != required or any(

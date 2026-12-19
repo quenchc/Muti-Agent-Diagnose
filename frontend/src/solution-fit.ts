@@ -19,7 +19,8 @@ export type SolutionFit = {
     cells: Record<string, { status: FitStatus; conditions: Condition[] }> }[];
   candidates: Record<string, { direct_reuse: boolean; sources: string[]; strengths: Strength[] }>;
   evidence: Record<string, Evidence>;
-  recommendations: { candidate: string; reason: string; required: string[]; advantages: Strength[] }[];
+  recommendations: { candidate: string; reason: string; required: string[]; advantages: Strength[]; technical_only?: boolean }[];
+  pending_checks?: string[];
   gaps: { key: string; label: string; status: FitStatus; scopes: FitScope[];
     numbers: string[]; candidates: string[]; evidence: string[] }[];
   concepts: { kind: 'combine' | 'adapt' | 'build'; label: string; assumptions: string[];
