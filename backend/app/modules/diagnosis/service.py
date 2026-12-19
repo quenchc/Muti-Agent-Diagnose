@@ -525,6 +525,8 @@ def submit(session, actor_id, intake_id, revision):
     )
     if os.environ.get("CXO_AGENT_REPORTS") == "1" and profile.graph_version == REVISION_GRAPH:
         task.progress["_revision_reports"] = True
+        if os.environ.get("CXO_AGENT_SINGLE_REPORTS") == "1":
+            task.progress["_single_reports"] = True
     session.add(task)
     session.flush()
     progress.append(session, task, progress.Submitted())

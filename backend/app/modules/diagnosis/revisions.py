@@ -194,6 +194,44 @@ class RevisionRun(CollaborationRun):
         )
         b.blocked = ["solutions"]
 
+    def can_publish_single(self):
+        b = self.board
+        return (
+            b.phase == "done"
+            and not b.question
+            and not b.revising
+            and b.basis == _digest(self.inputs)
+            and b.lookup is not None
+            and b.domain is not None
+            and b.solution.stop in {"sufficient", "insufficient", "no_progress", "duplicate_query"}
+        )
+
+    def single_diagnosis(self):
+        """Rebuild from checked evidence after routing, without replaying tools."""
+        from app.modules.diagnosis.execution_types import ExpertResult, RoundResult
+        from app.modules.diagnosis.lookup import DiagnosisResult
+
+        b = self.board
+        req = self.domains.solutions.request
+        return DiagnosisResult(
+            initial=RoundResult(
+                task_id=req.task_id,
+                requirement_version_id=req.requirement_version_id,
+                round_number=0,
+                status="insufficient" if b.fit.pending_checks else "ready",
+                solution_fit=b.fit,
+                experts={
+                    "assets": ExpertResult(
+                        status="insufficient" if b.asset_gaps else "ok",
+                        gaps=b.asset_gaps,
+                        tools=b.quality,
+                    ),
+                },
+            ),
+            solution_fit=b.fit,
+            lookup=b.lookup,
+        )
+
     def governance_facts(self, session, card, diagnosis, *, source_resolutions=None):
         if len(self.board.plans) == 2:
             card = project_card(card)

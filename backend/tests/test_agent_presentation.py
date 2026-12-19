@@ -17,6 +17,44 @@ from app.modules.identity.models import Account
 from app.modules.resources.service import publish_report
 
 
+def test_single_report_preserves_gaps(workbench, monkeypatch):  # noqa: F811
+    from test_diagnosis_lifecycle import _submit
+
+    from app.modules.diagnosis import execution, queue
+    from app.modules.diagnosis.execution_types import ToolResult, ToolScope
+    from app.modules.diagnosis.models import DiagnosisTask
+    from app.modules.resources.models import ReportVersion
+
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setenv("CXO_DIAGNOSIS_MODE", "collaborative")
+    for key in (
+        "SOLUTION_AGENT",
+        "DOMAIN_AGENTS",
+        "AGENT_COLLABORATION",
+        "AGENT_REVISIONS",
+        "AGENT_REPORTS",
+        "AGENT_SINGLE_REPORTS",
+    ):
+        monkeypatch.setenv("CXO_" + key, "1")
+    monkeypatch.setattr(
+        execution,
+        "execute_tool",
+        lambda *a, **kw: ToolResult(status="no_result", scope=ToolScope(project_codes=["rd1"])),
+    )
+    task_id = _submit(workbench[0]["owner"], title="展示字段")
+    monkeypatch.delenv("CXO_AGENT_SINGLE_REPORTS")
+    for _ in range(12):
+        if not queue.run_next():
+            break
+    with session_scope() as session:
+        task = session.get(DiagnosisTask, task_id)
+        assert task.execution_report_version_id, task.progress.get("reason")
+        report = session.get(ReportVersion, task.execution_report_version_id)
+        assert task.state == report.diagnosis_status == "incomplete"
+        assert "revision_comparison" not in report.sections
+        assert report.sections["solution_fit"]["pending_checks"]
+
+
 @pytest.mark.parametrize("case", ["D04", "D10"])
 def test_revision_public_story(case):
     from app.modules.reports.builder import _EvidenceRegistry, revision_blocks
@@ -222,6 +260,10 @@ def test_revision_web_pdf_revocation(submitted, server, case):  # noqa: F811
 
 
 def test_queue_publishes_once_after_cancel_and_binds_batch(data_workspace, monkeypatch):  # noqa: F811
+    run_revision_scenario(data_workspace, monkeypatch)
+
+
+def run_revision_scenario(workspace, monkeypatch, *, before_worker=None):
     from sqlalchemy import select
     from test_diagnosis_intake import create, edit
     from test_governance_rules import _grant_permission, _publish_via_api
@@ -235,7 +277,7 @@ def test_queue_publishes_once_after_cancel_and_binds_batch(data_workspace, monke
     from app.modules.diagnosis.progress import ClauseRef
     from app.modules.resources.models import ReportVersion, ReviewTask
 
-    actors, ids = data_workspace
+    actors, ids = workspace
     owner = actors["owner"]
     _grant_permission(ids["operator"], "publish_review_rules")
     _publish_via_api(
@@ -355,6 +397,8 @@ def test_queue_publishes_once_after_cancel_and_binds_batch(data_workspace, monke
         )
 
     monkeypatch.setattr(execution, "execute_tool", invoke)
+    if before_worker:
+        before_worker(task_id)
     path = f"{API}/diagnoses/{task_id}"
     for _ in range(12):
         assert queue.run_next()

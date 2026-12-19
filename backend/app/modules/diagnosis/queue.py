@@ -223,145 +223,143 @@ def _finish(execution, result):
             return
         task, actor, version = execution.verify(session, lock=True)
         execution.check_inputs(session, task, actor, version)
-        reason = result.pause_reason or ""
-        if reason in LEDGER_PAUSES:
-            status = progress.Status(state="paused", reason=LEDGER_PAUSES[reason])
-            task.progress = task.progress | {
-                "_budget_required": result.required_reservation or "0",
-                "_budget_ceilings": result.reservation_ceilings,
-            }
-        elif reason in RECEIPT_PAUSES:
-            status = progress.Status(state="paused", reason=RECEIPT_PAUSES[reason])
-        elif (
-            reason.startswith("attempt_already_registered:")
-            or reason
-            in {
-                "missing_active_price",
-                "previous_attempt_not_retryable",
-            }
-            or any(expert.permanent_failure for expert in result.initial.experts.values())
-        ):
-            status = progress.Status(state="incomplete", reason="execution_error")
-        elif result.stop_reason in {"budget", "round_limit"}:
-            status = progress.Status(state="paused", reason="budget")
-        elif _has_failure(result):
-            status = progress.Status(state="incomplete", reason="temporary_failure")
-        elif any(gap.priority != "negotiable" for gap in result.unresolved):
-            status = progress.Status(state="incomplete", reason="incomplete_evidence")
-        else:
-            status = progress.Status(state="completed")
+        _finish_locked(session, task, actor, version, result)
 
-        needs_clarification = (
-            status.reason == "incomplete_evidence"
-            and result.clarification
-            and not any(row["text"] == result.clarification for row in task.clarifications)
-        )
-        summary = (
-            "诊断已完成。"
-            if status.state == "completed"
-            else "诊断尚未完成，已保存当前证据和待核实事项。"
-        )
-        if reason == "missing_active_price":
-            summary += "模型服务缺少当前生效的价格配置。"
-        if reason == "attempt_already_registered:settled":
-            summary += "先前调用已对账，未收到可核实的模型结果。"
-        summary += "".join(
-            f"{gap}。"
-            for expert in result.initial.experts.values()
-            if expert.permanent_failure
-            for gap in expert.gaps
-        )
-        sections = result.report_sections() | {"summary": summary, "expert_gaps": _gaps(result)}
-        observations = _asset_observations(result)
-        if observations:
-            sections["asset_observations"] = observations
-        card = versioning.card_for(version)
-        corpus_id = evaluation_corpus_id(session, task)
-        governance = None
-        if card.project_codes:
-            today = session.scalar(select(cast(func.timezone("Asia/Shanghai", func.now()), Date)))
-            source_resolutions = jsonable_encoder(
-                resolve_project_sources(
-                    session, actor, card.project_codes, today, corpus_id=corpus_id
-                )
-            )
-            if source_resolutions:
-                sections["source_resolutions"] = source_resolutions
-            facts = extract_facts_from_diagnosis(
-                session, card, result, source_resolutions=source_resolutions
-            )
-            governance = evaluate_governance(
-                session,
-                actor,
-                facts,
-                submitter_id=actor,
-                require_project_access=False,
-            )
-            sections["governance"] = governance.model_dump(mode="json")
-        previous = (
-            session.get(ReportVersion, task.execution_report_version_id)
-            if task.execution_report_version_id
-            else None
-        )
-        behavior = None
-        if status.state == "completed":
-            behavior = "answered"
-        elif status.reason == "incomplete_evidence":
-            fit = result.solution_fit
-            has_findings = (
-                (
-                    fit is not None
-                    and bool(
-                        fit.recommendations
-                        or any(candidate.direct_reuse for candidate in fit.candidates.values())
-                    )
-                )
-                or any(item["status"] == "ok" for item in observations)
-                or any(
-                    item.finding.status == "verified" for item in result.lookup.verified_policies
-                )
-                or any(
-                    item["state"] == "confirmed" for item in sections.get("source_resolutions", ())
-                )
-            )
-            if has_findings:
-                behavior = "partial"
-            elif needs_clarification:
-                behavior = "needs_clarification"
-            else:
-                behavior = "insufficient_evidence"
 
-        def evaluation_capture(report, citations):
-            return capture_report(
-                report,
-                result,
-                state=status.reason or status.state,
-                behavior=behavior,
-                corpus_id=corpus_id,
-                requirement=version.fields,
-                citations=citations,
-                clarification_requested=bool(needs_clarification),
-            ).model_dump(mode="json")
+def _finish_locked(
+    session, task, actor, version, result, *, incomplete=False, extract=extract_facts_from_diagnosis
+):
+    reason = result.pause_reason or ""
+    if reason in LEDGER_PAUSES:
+        status = progress.Status(state="paused", reason=LEDGER_PAUSES[reason])
+        task.progress = task.progress | {
+            "_budget_required": result.required_reservation or "0",
+            "_budget_ceilings": result.reservation_ceilings,
+        }
+    elif reason in RECEIPT_PAUSES:
+        status = progress.Status(state="paused", reason=RECEIPT_PAUSES[reason])
+    elif (
+        reason.startswith("attempt_already_registered:")
+        or reason
+        in {
+            "missing_active_price",
+            "previous_attempt_not_retryable",
+        }
+        or any(expert.permanent_failure for expert in result.initial.experts.values())
+    ):
+        status = progress.Status(state="incomplete", reason="execution_error")
+    elif result.stop_reason in {"budget", "round_limit"}:
+        status = progress.Status(state="paused", reason="budget")
+    elif _has_failure(result):
+        status = progress.Status(state="incomplete", reason="temporary_failure")
+    elif incomplete or any(gap.priority != "negotiable" for gap in result.unresolved):
+        status = progress.Status(state="incomplete", reason="incomplete_evidence")
+    else:
+        status = progress.Status(state="completed")
 
-        report = publish_report(
+    needs_clarification = (
+        status.reason == "incomplete_evidence"
+        and result.clarification
+        and not any(row["text"] == result.clarification for row in task.clarifications)
+    )
+    summary = (
+        "诊断已完成。"
+        if status.state == "completed"
+        else "诊断尚未完成，已保存当前证据和待核实事项。"
+    )
+    if reason == "missing_active_price":
+        summary += "模型服务缺少当前生效的价格配置。"
+    if reason == "attempt_already_registered:settled":
+        summary += "先前调用已对账，未收到可核实的模型结果。"
+    summary += "".join(
+        f"{gap}。"
+        for expert in result.initial.experts.values()
+        if expert.permanent_failure
+        for gap in expert.gaps
+    )
+    sections = result.report_sections() | {"summary": summary, "expert_gaps": _gaps(result)}
+    observations = _asset_observations(result)
+    if observations:
+        sections["asset_observations"] = observations
+    card = versioning.card_for(version)
+    corpus_id = evaluation_corpus_id(session, task)
+    governance = None
+    if card.project_codes:
+        today = session.scalar(select(cast(func.timezone("Asia/Shanghai", func.now()), Date)))
+        source_resolutions = jsonable_encoder(
+            resolve_project_sources(session, actor, card.project_codes, today, corpus_id=corpus_id)
+        )
+        if source_resolutions:
+            sections["source_resolutions"] = source_resolutions
+        facts = extract(session, card, result, source_resolutions=source_resolutions)
+        governance = evaluate_governance(
             session,
             actor,
-            version.id,
-            sections,
-            [],
-            report_id=previous.report_id if previous else None,
-            diagnosis_status="complete" if status.state == "completed" else "incomplete",
-            data_check_ids=_checks(result),
-            data_batch_fields={} if version.data_batch_id else None,
-            evaluation_capture=evaluation_capture,
+            facts,
+            submitter_id=actor,
+            require_project_access=False,
         )
-        task.execution_report_version_id = report.id
-        if governance is not None and governance.review.triggered_roles:
-            start_review_for_report(session, actor, report.id, system_initiated=True)
-        if needs_clarification:
-            service.request_clarification(session, task.id, result.clarification)
+        sections["governance"] = governance.model_dump(mode="json")
+    previous = (
+        session.get(ReportVersion, task.execution_report_version_id)
+        if task.execution_report_version_id
+        else None
+    )
+    behavior = None
+    if status.state == "completed":
+        behavior = "answered"
+    elif status.reason == "incomplete_evidence":
+        fit = result.solution_fit
+        has_findings = (
+            (
+                fit is not None
+                and bool(
+                    fit.recommendations
+                    or any(candidate.direct_reuse for candidate in fit.candidates.values())
+                )
+            )
+            or any(item["status"] == "ok" for item in observations)
+            or any(item.finding.status == "verified" for item in result.lookup.verified_policies)
+            or any(item["state"] == "confirmed" for item in sections.get("source_resolutions", ()))
+        )
+        if has_findings:
+            behavior = "partial"
+        elif needs_clarification:
+            behavior = "needs_clarification"
         else:
-            progress.append(session, task, status)
+            behavior = "insufficient_evidence"
+
+    def evaluation_capture(report, citations):
+        return capture_report(
+            report,
+            result,
+            state=status.reason or status.state,
+            behavior=behavior,
+            corpus_id=corpus_id,
+            requirement=version.fields,
+            citations=citations,
+            clarification_requested=bool(needs_clarification),
+        ).model_dump(mode="json")
+
+    report = publish_report(
+        session,
+        actor,
+        version.id,
+        sections,
+        [],
+        report_id=previous.report_id if previous else None,
+        diagnosis_status="complete" if status.state == "completed" else "incomplete",
+        data_check_ids=_checks(result),
+        data_batch_fields={} if version.data_batch_id else None,
+        evaluation_capture=evaluation_capture,
+    )
+    task.execution_report_version_id = report.id
+    if governance is not None and governance.review.triggered_roles:
+        start_review_for_report(session, actor, report.id, system_initiated=True)
+    if needs_clarification:
+        service.request_clarification(session, task.id, result.clarification)
+    else:
+        progress.append(session, task, status)
 
 
 def _publish_revision(session, task, actor, version, board, diagnosis, governance, sources):
@@ -563,6 +561,26 @@ def _perform(execution):
                     return
                 if isinstance(run, RevisionRun) and snapshot.question and not task.clarifications:
                     service.request_clarification(session, task.id, snapshot.question)
+                    return
+                if (
+                    publishing
+                    and task.progress.get("_single_reports")
+                    and len(snapshot.plans) == 1
+                    and not version.data_batch_id
+                    and not task.execution_report_version_id
+                    and run.can_publish_single()
+                ):
+                    _finish_locked(
+                        session,
+                        task,
+                        actor,
+                        version,
+                        run.single_diagnosis(),
+                        incomplete=bool(
+                            snapshot.fit.pending_checks or not snapshot.fit.recommendations
+                        ),
+                        extract=run.governance_facts,
+                    )
                     return
                 reason = "incomplete_evidence"
                 if solutions or communication:

@@ -1,5 +1,5 @@
 import os
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from io import BytesIO
 from uuid import UUID, uuid4
 
@@ -29,6 +29,12 @@ def test_resource_reads_require_a_session(monkeypatch):
 
 @pytest.fixture
 def workbench(monkeypatch, tmp_path):
+    with resource_workspace(monkeypatch, tmp_path) as workspace:
+        yield workspace
+
+
+@contextmanager
+def resource_workspace(monkeypatch, tmp_path, *, retain=False):
     url = os.environ.get("CXO_TEST_DATABASE_URL")
     if not url:
         pytest.skip("CXO_TEST_DATABASE_URL is required for resource integration tests")
@@ -78,8 +84,9 @@ def workbench(monkeypatch, tmp_path):
             yield actors, ids, tmp_path
     finally:
         get_engine().dispose()
-        with psycopg.connect(url) as connection:
-            connection.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+        if not retain:
+            with psycopg.connect(url) as connection:
+                connection.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
 
 
 def upload(client, filename="memo.txt", payload=b"private memo", *, document=None):
