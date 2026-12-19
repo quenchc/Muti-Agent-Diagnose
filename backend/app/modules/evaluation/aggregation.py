@@ -40,3 +40,39 @@ def summarize_groups(batch, cases):
             metrics[key].update(missing=missing, applicable=len(rows) - na, not_applicable=na)
         groups[group] = {"samples": len(rows), "metrics": metrics}
     return groups
+
+
+def comparison_summary(rows):
+    """Pooled denominators. Failures still contribute to cost and required obligations."""
+    from math import ceil
+
+    durations = sorted(r["elapsed_ms"] for r in rows)
+    metrics = [r["metrics"] for r in rows]
+
+    def rate(key):
+        values = [m[key] for m in metrics if m[key] is not None]
+        return sum(values) / len(values) if values else None
+
+    requests = sum(m["requests"] for m in metrics)
+    return dict(
+        submitted=len(rows),
+        failures=sum(r["state"] == "failed" for r in rows),
+        limited=sum(r["state"] == "limited" for r in rows),
+        skipped=sum(r["state"] == "skipped" for r in rows),
+        tools=sum(len(r["trace"]) for r in rows),
+        attempts=sum(r["attempts"] for r in rows),
+        input_tokens=sum(r["input_tokens"] for r in rows),
+        output_tokens=sum(r["output_tokens"] for r in rows),
+        wait_ms=sum(r["wait_ms"] for r in rows),
+        cost_cny=sum(r["cost_cny"] for r in rows),
+        elapsed_ms=sum(durations),
+        p95_ms=durations[ceil(0.95 * len(rows)) - 1] if rows else None,
+        coverage=rate("coverage"),
+        dependency=rate("dependency"),
+        conflict=rate("conflict"),
+        resolution=rate("resolution"),
+        manual=sum(m["manual"] for m in metrics),
+        unsafe_reuse=sum(m["unsafe_reuse"] for m in metrics),
+        requests=requests,
+        invalid_requests=sum(m["invalid"] for m in metrics) / requests if requests else None,
+    )

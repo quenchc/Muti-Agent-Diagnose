@@ -243,6 +243,11 @@ button { font: inherit; }
 .report-meta-line { margin: 4px 0 8px; }
 .report-toc-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px 16px; margin: 10px 0 0; padding: 0; list-style: none; }
 .report-toc-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 7px; background: #f8fafd; }
+.revision-story { padding: 12px 16px; background: #f2f9f7; border-radius: 8px; }
+.revision-story ol { padding-left: 22px; line-height: 1.7; }
+.revision-story li::marker { color: #166c63; font-weight: 600; }
+.revision-plans { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 12px; overflow-wrap: anywhere; }
+.revision-plans .report-block:first-child { border-left-color: #94a3b8; }
 .report-chapter-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 8px; margin-bottom: 10px; border-bottom: 1px solid var(--line); }
 .report-chapter-header h3 { margin: 0; }
 .report-block { border: 1px solid var(--line); border-left: 3px solid #94a3b8; border-radius: 7px; padding: 10px 14px; margin-bottom: 10px; background: #fbfcfe; }

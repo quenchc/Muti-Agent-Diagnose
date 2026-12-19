@@ -16,7 +16,12 @@ from app.modules.assets.preview import configs, list_asset_versions
 from app.modules.assets.quality_rule_tables import catalogs
 from app.modules.assets.quality_rules import RULE_VERSION
 from app.modules.diagnosis import progress, versioning
-from app.modules.diagnosis.agent_contracts import CONFIG_KEY, DOMAIN_GRAPH
+from app.modules.diagnosis.agent_contracts import (
+    COMM_GRAPH,
+    CONFIG_KEY,
+    DOMAIN_GRAPH,
+    REVISION_GRAPH,
+)
 from app.modules.diagnosis.domain_tools import EXTRA_TOOLS
 from app.modules.diagnosis.execution_types import ToolResult, ToolScope
 from app.modules.diagnosis.models import DiagnosisCall, DiagnosisTask, Intake
@@ -236,7 +241,11 @@ def capture_inputs(session, actor, version, task):
         require_replayable(session, actor, corpus_id, projects)
     knowledge = _knowledge_inputs(session, actor, projects, corpus_id)
     assets = _asset_inputs(session, actor, projects, manifest, card)
-    if (task.progress.get(CONFIG_KEY) or {}).get("graph_version") == DOMAIN_GRAPH:
+    if (task.progress.get(CONFIG_KEY) or {}).get("graph_version") in {
+        DOMAIN_GRAPH,
+        COMM_GRAPH,
+        REVISION_GRAPH,
+    }:
         # Newly restricted template fields may have been implicit before registration.
         # The list of explicit grants alone would not detect that transition.
         sensitive = (
@@ -266,6 +275,14 @@ def capture_inputs(session, actor, version, task):
             ([tuple(row) for row in sensitive], [tuple(row) for row in field_catalogs])
         )
         assets = {name: _fingerprint((value, policy)) for name, value in assets.items()}
+    if (task.progress.get(CONFIG_KEY) or {}).get("graph_version") in {COMM_GRAPH, REVISION_GRAPH}:
+        from app.modules.governance.rules_service import load_published_rules
+
+        # A change to the applicable constraint set invalidates outstanding requests.
+        day = session.scalar(select(cast(func.timezone("Asia/Shanghai", func.now()), Date)))
+        assets["constraints"] = _fingerprint(
+            (day, [str(rule.id) for rule in load_published_rules(session)])
+        )
     return {
         "solutions": knowledge["capability"],
         "compliance": knowledge["access"],

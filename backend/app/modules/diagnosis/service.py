@@ -9,7 +9,7 @@ from sqlalchemy import func, select, text
 
 from app.modules.assets import batch_store
 from app.modules.diagnosis import attachments, extraction, progress, versioning
-from app.modules.diagnosis.agent_contracts import CONFIG_KEY, new_profile
+from app.modules.diagnosis.agent_contracts import CONFIG_KEY, REVISION_GRAPH, new_profile
 from app.modules.diagnosis.models import DiagnosisTask, Intake
 from app.modules.diagnosis.schemas import Audience, Card, Item
 from app.modules.identity.errors import IdentityError, invalid_input, not_found
@@ -512,6 +512,8 @@ def submit(session, actor_id, intake_id, revision):
             os.environ.get("CXO_DIAGNOSIS_MODE", "legacy"),
             solutions=os.environ.get("CXO_SOLUTION_AGENT") == "1",
             domains=os.environ.get("CXO_DOMAIN_AGENTS") == "1",
+            revisions=os.environ.get("CXO_AGENT_REVISIONS") == "1",
+            communication=os.environ.get("CXO_AGENT_COLLABORATION") == "1",
         )
     except ValidationError as exc:
         raise IdentityError("invalid_execution_mode", "诊断执行模式配置无效", 503) from exc
@@ -521,6 +523,8 @@ def submit(session, actor_id, intake_id, revision):
         submitted_revision=revision,
         progress={CONFIG_KEY: profile.model_dump(mode="json")},
     )
+    if os.environ.get("CXO_AGENT_REPORTS") == "1" and profile.graph_version == REVISION_GRAPH:
+        task.progress["_revision_reports"] = True
     session.add(task)
     session.flush()
     progress.append(session, task, progress.Submitted())
@@ -656,6 +660,9 @@ def resume(session, actor_id, task_id):
         raise IdentityError("task_state_changed", "当前状态不能恢复诊断", 409)
     if task.progress.get("reason") in {"rule_changed", "version_changed"} or task.basis_pause:
         raise IdentityError("task_state_changed", "依据已变化，请提交新诊断", 409)
+    # Requeuing cannot replenish fixed per-diagnosis tool and lookup allowances.
+    if task.progress.get("_resource_limit"):
+        return task
     if task.state == "paused" and task.progress.get("reason") in {
         "monthly_budget",
         "task_budget",

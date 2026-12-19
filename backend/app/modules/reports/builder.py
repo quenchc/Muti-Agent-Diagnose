@@ -407,6 +407,35 @@ def _collect_clause_from_ref(
     )
 
 
+def revision_blocks(registry, story):
+    blocks = []
+    for plan in story["plans"]:
+        codes = []
+        for ref in plan["refs"]:
+            if ref.get("asset"):
+                code = registry.add_asset(
+                    chapter_key="solution_reuse",
+                    asset=ref["asset"],
+                    asset_version=ref["asset_version"],
+                    project_code=ref["project_code"],
+                )
+            else:
+                code = _collect_clause_from_ref(registry, ref, "solution_reuse")
+            if code:
+                codes.append(code)
+        blocks.append(
+            _block(
+                "ai_analysis",
+                f"候选方案 V{plan['version']} · {plan['title']}",
+                plan["reason"],
+                plan["details"],
+                codes,
+                {"plan_version": plan["version"]},
+            )
+        )
+    return blocks
+
+
 def build_structured_snapshot(
     session: Session,
     actor_id: UUID,
@@ -629,6 +658,8 @@ def build_structured_snapshot(
     fit_evidence_code_map: dict[str, str] = {}
     has_fit_conflict = False
 
+    if story := sections.get("revision_comparison"):
+        ch3_blocks.extend(revision_blocks(registry, story))
     if solution_fit:
         raw_evidence = solution_fit.get("evidence") or {}
         if isinstance(raw_evidence, dict):
@@ -1912,6 +1943,9 @@ def assemble_web_report(
     )
     sections = report.sections if isinstance(report.sections, dict) else {}
 
+    if "revision_comparison" in sections and not audit.all_readable:
+        # A comparison can reveal restricted coverage even without its citations.
+        raise not_found()
     snapshot: StructuredReportSnapshot | None = None
     raw_structured = sections.get("structured_report")
     if isinstance(raw_structured, dict):

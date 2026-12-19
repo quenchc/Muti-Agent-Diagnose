@@ -410,6 +410,7 @@ def publish_report(
     data_batch_fields: dict[str, list[str]] | None = None,
     pdf: bytes | None = None,
     store: LocalBlobStore | None = None,
+    original_fit: dict | None = None,
     evaluation_capture: Callable[[ReportVersion, dict[str, dict | None]], dict] | None = None,
 ) -> ReportVersion:
     """Persist a report produced by the diagnosis service against fixed source versions."""
@@ -426,13 +427,33 @@ def publish_report(
         from app.modules.diagnosis.fit_sources import check_report_fit
         from app.modules.diagnosis.versioning import card_for
 
+        card = card_for(requirement_version)
+        if original_fit is not None:
+            from app.modules.diagnosis.revisions import _detail, project_card
+
+            if "revision_comparison" not in sections or any(
+                i.priority != "negotiable" for i in _detail(card)
+            ):
+                raise invalid_input("不能移除非协商条件")
+            check_report_fit(
+                session,
+                actor_id,
+                {"solution_fit": original_fit},
+                requirement_version.id,
+                requirement.projects,
+                card=card,
+            )
+            access._require_section_evidence_access(
+                session, actor_id, sections, requirement.projects
+            )
+            card = project_card(card)
         check_report_fit(
             session,
             actor_id,
             sections,
             requirement_version.id,
             requirement.projects,
-            card=card_for(requirement_version),
+            card=card,
         )
     if "targeted_lookup" in sections:
         from app.modules.diagnosis.fit_sources import check_report_lookup

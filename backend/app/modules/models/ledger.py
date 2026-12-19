@@ -104,7 +104,7 @@ def quote_reservation(
         (MODEL_ID, dispatched_at),
     ).fetchone()
     if price is None or (price[1] is not None and price[1] <= dispatched_at):
-        raise DispatchBlocked("missing_active_price")
+        raise DispatchBlocked("missing_active_price", ceilings=(input_ceiling, output_ceiling))
     price_id, _, input_rate, output_rate = price
     reserved = (input_ceiling * input_rate + output_ceiling * output_rate) / 1_000_000
     return price_id, reserved

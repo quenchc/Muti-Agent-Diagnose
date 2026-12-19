@@ -111,7 +111,22 @@ class ReportReady(Strict):
     report_version_id: UUID
 
 
-Update = Submitted | Status | Expert | Tool | Lookup | Retry | Clarification | ReportReady
+class RevisionReady(Strict):
+    kind: Literal["revision"] = "revision"
+    report_version_id: UUID
+
+
+Update = (
+    RevisionReady
+    | Submitted
+    | Status
+    | Expert
+    | Tool
+    | Lookup
+    | Retry
+    | Clarification
+    | ReportReady
+)
 TRANSITIONS = {
     "queued": {"running", "awaiting_clarification", "paused", "failed", "cancelled", "rule_paused"},
     "running": {
@@ -179,6 +194,8 @@ def report_published(session, report):
         .execution_options(populate_existing=True)
     )
     if task:
+        if "revision_comparison" in report.sections:
+            append(session, task, RevisionReady(report_version_id=report.id))
         append(session, task, ReportReady(report_version_id=report.id))
 
 
@@ -194,6 +211,11 @@ def _report(session, actor_id, task, report_id):
             raise
         return None
     return {"report_id": version.report_id, "version_no": version.version_no}
+
+
+def _timeline(session, report_id):
+    report = session.get(ReportVersion, UUID(report_id))
+    return report.sections.get("revision_comparison", {}).get("timeline", [])
 
 
 def _evidence(session, actor_id, projects, refs):
@@ -242,6 +264,13 @@ def _evidence(session, actor_id, projects, refs):
 
 def project_payload(session, actor_id, task, payload, *, sequence=None):
     """Project a stored update for the current reader, excluding revoked references."""
+    if payload["kind"] == "revision":
+        if _report(session, actor_id, task, payload["report_version_id"]):
+            return {
+                "kind": "revision",
+                "timeline": _timeline(session, payload["report_version_id"]),
+            }
+        return None
     if payload["kind"] == "report":
         report = _report(session, actor_id, task, payload["report_version_id"])
         return {"kind": "report", "report": report} if report else None
@@ -271,6 +300,8 @@ def visible_progress(session, actor_id, task):
             )
             if visible:
                 projection[key] = visible
+                if key == "report" and task.progress.get("_revision_reports"):
+                    projection["timeline"] = _timeline(session, payload["report_version_id"])
     return projection
 
 

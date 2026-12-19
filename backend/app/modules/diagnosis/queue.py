@@ -9,12 +9,16 @@ from sqlalchemy.exc import OperationalError
 from app.database import session_scope
 from app.modules.diagnosis import progress, service, versioning
 from app.modules.diagnosis.agent_contracts import (
+    COMM_GRAPH,
+    CONFIG_KEY,
     DOMAIN_GRAPH,
+    REVISION_GRAPH,
     SOLUTION_GRAPH,
     STATE_KEY,
     Simulation,
     profile,
 )
+from app.modules.diagnosis.collaboration import Board, CollaborationRun, invalidate
 from app.modules.diagnosis.domain_agents import DomainRun, record_governance
 from app.modules.diagnosis.execution import SolutionRun, execution_for
 from app.modules.diagnosis.execution_types import QualityRef
@@ -26,6 +30,7 @@ from app.modules.diagnosis.reliability import (
     capture_inputs,
     evaluation_corpus_id,
 )
+from app.modules.diagnosis.revisions import RevisionBoard, RevisionRun
 from app.modules.evaluation.adapters import capture_report
 from app.modules.governance.extractor import extract_facts_from_diagnosis
 from app.modules.governance.impact import record_in_flight_receipt
@@ -44,6 +49,11 @@ LEDGER_PAUSES = {
     "monthly_budget_exceeded": "monthly_budget",
     "task_budget_exceeded": "task_budget",
     "diagnosis_call_limit": "call_limit",
+}
+RECEIPT_PAUSES = {
+    "attempt_already_registered:unknown": "unknown_receipt",
+    "attempt_already_registered:in_flight": "in_flight",
+    "attempt_already_registered:awaiting_receipt": "in_flight",
 }
 
 
@@ -79,8 +89,9 @@ def _claim(lease):
             if (
                 task.execution_inputs
                 and task.execution_inputs != inputs
-                and task.state == "running"
+                and (task.state == "running" or _has_mailbox(task))
             ):
+                _expire_mailbox(task)
                 progress.append(
                     session, task, progress.Status(state="incomplete", reason="incomplete_evidence")
                 )
@@ -95,9 +106,25 @@ def _claim(lease):
     return None
 
 
+def _has_mailbox(task):
+    return (task.progress.get(CONFIG_KEY) or {}).get("graph_version") in {
+        COMM_GRAPH,
+        REVISION_GRAPH,
+    } and STATE_KEY in task.progress
+
+
+def _expire_mailbox(task):
+    if _has_mailbox(task):
+        schema = RevisionBoard if profile(task.progress).graph_version == REVISION_GRAPH else Board
+        board = schema.model_validate(task.progress[STATE_KEY])
+        invalidate(board)
+        task.progress = task.progress | {STATE_KEY: board.model_dump(mode="json")}
+
+
 def _record_access_change(session, task, exc):
     if exc.code == "task_state_changed":
         return
+    _expire_mailbox(task)
     if exc.code == "requirement_version_changed":
         status = progress.Status(state="rule_paused", reason="version_changed")
     elif exc.status in {403, 404}:
@@ -203,13 +230,8 @@ def _finish(execution, result):
                 "_budget_required": result.required_reservation or "0",
                 "_budget_ceilings": result.reservation_ceilings,
             }
-        elif reason == "attempt_already_registered:unknown":
-            status = progress.Status(state="paused", reason="unknown_receipt")
-        elif reason in {
-            "attempt_already_registered:in_flight",
-            "attempt_already_registered:awaiting_receipt",
-        }:
-            status = progress.Status(state="paused", reason="in_flight")
+        elif reason in RECEIPT_PAUSES:
+            status = progress.Status(state="paused", reason=RECEIPT_PAUSES[reason])
         elif (
             reason.startswith("attempt_already_registered:")
             or reason
@@ -342,6 +364,46 @@ def _finish(execution, result):
             progress.append(session, task, status)
 
 
+def _publish_revision(session, task, actor, version, board, diagnosis, governance, sources):
+    from app.modules.diagnosis.presentation import comparison, public_checks, report_fields
+
+    complete = (
+        bool(board.fit.recommendations)
+        and not board.fit.pending_checks
+        and not diagnosis.unresolved
+    )
+    sections = diagnosis.report_sections() | {
+        "solution_fit": board.fit.model_dump(mode="json"),
+        "summary": "明细使用受限，候选方案 V2 改为项目级聚合。审核通过不授予数据权限。"
+        + ("" if complete else "仍有待核实事项，不能确认完整复用。"),
+        "revision_comparison": comparison(board),
+        "governance": governance.model_dump(mode="json"),
+        "source_resolutions": sources,
+    }
+    sections["solution_fit"]["pending_checks"] = public_checks(board.plans[-1])
+    report = publish_report(
+        session,
+        actor,
+        version.id,
+        sections,
+        [],
+        original_fit=board.plans[0].fit.model_dump(mode="json"),
+        diagnosis_status="complete" if complete else "incomplete",
+        data_check_ids=_checks(diagnosis),
+        data_batch_fields=report_fields(session, actor, version, board),
+    )
+    task.execution_report_version_id = report.id
+    if governance.review.triggered_roles:
+        start_review_for_report(session, actor, report.id, system_initiated=True)
+    progress.append(
+        session,
+        task,
+        progress.Status(state="completed")
+        if complete
+        else progress.Status(state="incomplete", reason="incomplete_evidence"),
+    )
+
+
 def _perform(execution):
     started = perf_counter()
     failure = None
@@ -349,18 +411,23 @@ def _perform(execution):
         run = execution_for(
             execution.task_id, use_model=bool(os.environ.get("DEEPSEEK_API_KEY")), durable=execution
         )
-        if isinstance(run, (Simulation, SolutionRun, DomainRun)):
+        communication = isinstance(run, CollaborationRun)
+        if communication or isinstance(run, (Simulation, SolutionRun, DomainRun)):
             try:
                 result = run.run(checkpoint=maintenance.diagnosis_checkpoint)
             except DispatchBlocked as exc:
                 with session_scope() as session:
                     task, _, _ = execution.verify(session, lock=True)
-                    reason = LEDGER_PAUSES.get(str(exc))
+                    reason = (LEDGER_PAUSES | {"missing_active_price": "price_unavailable"}).get(
+                        str(exc)
+                    )
                     if reason:
                         task.progress = task.progress | {
                             "_budget_required": str(exc.required or 0),
                             "_budget_ceilings": exc.ceilings,
                         }
+                    else:
+                        reason = RECEIPT_PAUSES.get(str(exc))
                     progress.append(
                         session,
                         task,
@@ -371,18 +438,69 @@ def _perform(execution):
                     )
                 return
             solutions = isinstance(run, (SolutionRun, DomainRun))
-            snapshot = result.shared if solutions else result
+            snapshot = run.board if communication else result.shared if solutions else result
             with session_scope() as session:
                 task, actor, version = execution.verify(session, lock=True)
                 execution.check_inputs(session, task, actor, version)
                 expected = SOLUTION_GRAPH if solutions else "collaborative-mock-v1"
                 if isinstance(run, DomainRun):
                     expected = DOMAIN_GRAPH
+                if communication:
+                    expected = REVISION_GRAPH if isinstance(run, RevisionRun) else COMM_GRAPH
                 if profile(task.progress).graph_version != expected:
                     raise ValueError("执行模式已改变")
-                if solutions:
+                publishing = isinstance(run, RevisionRun) and task.progress.get("_revision_reports")
+                if publishing and snapshot.phase == "route" and result is not None:
+                    run.request_mapping(result.diagnosis)
+                if communication:
+                    require_fit_access(session, actor, snapshot.fit, version.project_codes)
+                    if snapshot.lookup and result is None:
+                        require_lookup_access(
+                            session,
+                            actor,
+                            snapshot.lookup,
+                            version.project_codes,
+                            batch_id=version.data_batch_id,
+                        )
+                    started = task.progress.get(progress.EXECUTION_ROUNDS_KEY, 0)
+                    for number in range(max(1, started), snapshot.round_number + 1):
+                        status = (
+                            "running"
+                            if snapshot.phase == "lookup"
+                            or (isinstance(run, RevisionRun) and snapshot.revising)
+                            else "completed"
+                        )
+                        progress.append(session, task, progress.Lookup(round=number, status=status))
+                    if (
+                        result is None
+                        and (task.progress.get(STATE_KEY) or {}).get("phase") == "lookup"
+                    ):
+                        status = (
+                            "no_progress"
+                            if snapshot.targets[-1] in snapshot.lookup.unresolved
+                            else "completed"
+                        )
+                        progress.append(
+                            session,
+                            task,
+                            progress.Lookup(round=snapshot.round_number, status=status),
+                        )
+                    if (
+                        isinstance(run, RevisionRun)
+                        and result is not None
+                        and len(snapshot.plans) == 2
+                    ):
+                        progress.append(
+                            session,
+                            task,
+                            progress.Lookup(round=snapshot.round_number, status="completed"),
+                        )
+                    task.progress = task.progress | {
+                        progress.EXECUTION_ROUNDS_KEY: 1 + snapshot.round_number
+                    }
+                elif solutions:
                     require_fit_access(session, actor, result.fit, version.project_codes)
-                if isinstance(run, DomainRun):
+                if isinstance(run, DomainRun) or (communication and result is not None):
                     require_lookup_access(
                         session,
                         actor,
@@ -403,21 +521,58 @@ def _perform(execution):
                             corpus_id=evaluation_corpus_id(session, task),
                         )
                     )
-                    facts = extract_facts_from_diagnosis(
-                        session, card, result.diagnosis, source_resolutions=sources
+                    extract = (
+                        run.governance_facts
+                        if isinstance(run, RevisionRun)
+                        else extract_facts_from_diagnosis
                     )
+                    facts = extract(session, card, result.diagnosis, source_resolutions=sources)
                     governance = evaluate_governance(session, actor, facts, submitter_id=actor)
                     record_governance(snapshot.domain, governance)
+                    if isinstance(run, RevisionRun):
+                        run.record_review()
                 task.progress = task.progress | {STATE_KEY: snapshot.model_dump(mode="json")}
+                if solutions or communication:
+                    limit = getattr(snapshot, "resource_limit", None)
+                    if snapshot.solution.stop == "limit":
+                        limit = "lookup_round_limit"
+                    if limit:
+                        task.progress = task.progress | {"_resource_limit": limit}
+                        progress.append(
+                            session, task, progress.Status(state="paused", reason="budget")
+                        )
+                        return
+                if communication and snapshot.phase != "done":
+                    return
+                if (
+                    publishing
+                    and len(snapshot.plans) == 2
+                    and result is not None
+                    and not task.execution_report_version_id
+                ):
+                    _publish_revision(
+                        session,
+                        task,
+                        actor,
+                        version,
+                        snapshot,
+                        result.diagnosis,
+                        governance,
+                        sources,
+                    )
+                    return
+                if isinstance(run, RevisionRun) and snapshot.question and not task.clarifications:
+                    service.request_clarification(session, task.id, snapshot.question)
+                    return
                 reason = "incomplete_evidence"
-                if solutions:
+                if solutions or communication:
                     reason = {
                         "forbidden": "permissions",
                         "failed": "temporary_failure",
                         "invalid_action": "execution_error",
                         "model_failure": "temporary_failure",
                         "invalid_evidence": "execution_error",
-                    }.get(result.stop, reason)
+                    }.get(snapshot.solution.stop if communication else result.stop, reason)
                 progress.append(session, task, progress.Status(state="incomplete", reason=reason))
             return
         _finish(execution, run.run(checkpoint=maintenance.diagnosis_checkpoint))

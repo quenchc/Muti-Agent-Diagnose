@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import Field
 
@@ -44,8 +44,12 @@ class DomainReport(Strict):
     rule_versions: list[dict] = Field(default_factory=list)
 
 
+MISSING_REVIEWER = "必审负责人缺失"
+
+
 class DomainState(SolutionState):
     domain: DomainReport | None = None
+    resource_limit: Literal["expert_tool_limit", "lookup_round_limit"] | None = None
 
 
 @dataclass
@@ -82,7 +86,7 @@ def _label(call):
     return "/".join(str(value) for value in call.model_dump().values())
 
 
-def run_assets(request, required, invoke, limit=8, checkpoint=None):
+def run_assets(request, required, invoke, limit=8, checkpoint=None, *, state=None):
     card = request.card
     assets = assessed_assets(card)
     # Materialize every obligation before choosing an order, including those past the cap.
@@ -133,6 +137,9 @@ def run_assets(request, required, invoke, limit=8, checkpoint=None):
                     gaps.append(f"{project} {label} 准时交付统计覆盖待核实")
                 elif stat["full_period"].get("rate_percent") is None:
                     gaps.append(f"{project} {label} 无可计算的准时交付率")
+    else:
+        if pending and state is not None:
+            state.resource_limit = "expert_tool_limit"
     gaps.extend(f"未执行：{_label(c)}" for c in pending)
     return checks, gaps
 
@@ -163,10 +170,15 @@ def assess_review(review):
 
 
 def record_governance(report, governance):
-    report.manual_review = assess_review(governance.review)
+    # Rule evaluation can add unassigned roles; it cannot erase a scoped policy gap.
+    policy_gaps = [item for item in report.manual_review if item == MISSING_REVIEWER]
+    report.manual_review = list(dict.fromkeys([*policy_gaps, *assess_review(governance.review)]))
     report.review_roles = [r.role for r in governance.review.triggered_roles]
     report.rule_versions = [r.model_dump(mode="json") for r in governance.rule_versions_used]
-    report.gaps.extend(f"转人工核查：{role}" for role in report.manual_review)
+    for role in report.manual_review:
+        gap = f"转人工核查：{role}"
+        if gap not in report.gaps:
+            report.gaps.append(gap)
     if not governance.risk.assessment_complete or not governance.risk.applicable_rule_count:
         report.gaps.append("风险规则未完整覆盖，定级待确认")
     level = governance.risk.overall_level
@@ -189,12 +201,16 @@ class DomainRun:
         req = self.solutions.request
         result = self.solutions.run(checkpoint=checkpoint)
         state = DomainState.model_validate(result.shared.model_dump())
-        checks, gaps = run_assets(req, self.calls, self.invoke, self.limit, checkpoint)
+        checks, gaps = run_assets(req, self.calls, self.invoke, self.limit, checkpoint, state=state)
         if checkpoint:
             checkpoint()
         policy = self.invoke("compliance", policy_query(req.card, checks, result.fit))
         if policy.status != "ok":
             gaps.append(f"制度依据：{policy.status}")
+        return self.conclude(result, state, checks, gaps, policy)
+
+    def conclude(self, result, state, checks, gaps, policy):
+        req = self.solutions.request
         first = RoundResult(
             task_id=req.task_id,
             requirement_version_id=req.requirement_version_id,
@@ -217,6 +233,15 @@ class DomainRun:
         )
         lookup = LookupState(req.card, first, self.calls)
         verified = lookup.verified_policies() if policy.status == "ok" else []
+        manual = []
+        if (
+            verified
+            and policy.data.get("mandatory", True)
+            and "reviewer" in policy.data
+            and policy.data["reviewer"] is None
+        ):
+            manual.append(MISSING_REVIEWER)
+            gaps.append(f"转人工核查：{MISSING_REVIEWER}")
         unresolved = [
             gap
             for gap in policy_targets(req.card)
@@ -247,5 +272,6 @@ class DomainRun:
             checks=[c.summary() for c in checks],
             gaps=list(dict.fromkeys(gaps)),
             policies=verified,
+            manual_review=manual,
         )
         return DomainOutcome(result.stop, result.queries, result.fit, state, diagnosis)

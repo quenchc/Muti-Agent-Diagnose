@@ -292,6 +292,7 @@ function ChapterSection({
   onRecheck: () => Promise<void>;
   audienceSection?: ReactNode;
 }) {
+  const plans = chapter.blocks.filter(block => block.metadata?.plan_version);
   return (
     <section
       id={`report-chapter-${chapter.key}`}
@@ -305,7 +306,16 @@ function ChapterSection({
         <Tag color={chapterStatusColors[chapter.status]}>{chapter.status_label}</Tag>
       </header>
 
-      {chapter.blocks.map((block, index) => (
+      {plans.length > 0 && (
+        <section aria-label="候选方案对比">
+          <p>候选方案版本与报告版本分别编号。当前候选按本版规则确定必审角色，审核通过不会授予数据权限。</p>
+          <div className="revision-plans">
+            {plans.map(block => <BlockCard key={block.title} block={block}
+              evidenceByCode={evidenceByCode} onReadClause={onReadClause} />)}
+          </div>
+        </section>
+      )}
+      {chapter.blocks.filter(block => !block.metadata?.plan_version).map((block, index) => (
         <BlockCard
           key={`${chapter.key}-${index}-${block.title}`}
           block={block}
@@ -347,6 +357,7 @@ function ChapterSection({
       {chapter.key === 'solution_reuse' && report.solution_fit && (
         <SolutionFitMatrix
           fit={report.solution_fit}
+          revised={plans.length === 2}
           version={report.version_no}
           recheck={onRecheck}
           onReadClause={onReadClause}

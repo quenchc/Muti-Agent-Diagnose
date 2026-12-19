@@ -198,7 +198,7 @@ def _require_section_evidence_access(
     session: Session, account_id: UUID, sections: dict, projects: Collection[str]
 ) -> None:
     keys: set[tuple[UUID, str]] = set()
-    for section_name in ("source_resolutions", "governance"):
+    for section_name in ("source_resolutions", "governance", "revision_comparison"):
         if section_name in sections:
             _collect_section_clause_keys(sections[section_name], keys)
     if not keys:

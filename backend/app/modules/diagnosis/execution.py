@@ -23,13 +23,16 @@ from app.database import session_scope
 from app.modules.assets.batch_store import read_manifest
 from app.modules.diagnosis import progress, versioning
 from app.modules.diagnosis.agent_contracts import (
+    COMM_GRAPH,
     DOMAIN_GRAPH,
+    REVISION_GRAPH,
     SOLUTION_GRAPH,
     STATE_KEY,
     SharedState,
     Simulation,
     profile,
 )
+from app.modules.diagnosis.collaboration import Board, CollaborationRun
 from app.modules.diagnosis.domain_agents import DomainRun, DomainState
 from app.modules.diagnosis.domain_tools import EXTRA_TOOLS
 from app.modules.diagnosis.execution_tools import (
@@ -68,6 +71,7 @@ from app.modules.diagnosis.lookup import (
 from app.modules.diagnosis.models import DiagnosisTask, Intake
 from app.modules.diagnosis.progress import ExpertName, ToolStatus
 from app.modules.diagnosis.reliability import DurableExecution, evaluation_corpus_id
+from app.modules.diagnosis.revisions import RevisionBoard, RevisionRun, project_card
 from app.modules.diagnosis.service import request_clarification
 from app.modules.diagnosis.solution_agent import DecisionLoop, SolutionState, Strategy
 from app.modules.diagnosis.solution_fit import assess
@@ -781,9 +785,12 @@ def execution_for(
             else [],
         )
         if config.mode == "collaborative":
-            state_type = {SOLUTION_GRAPH: SolutionState, DOMAIN_GRAPH: DomainState}.get(
-                config.graph_version, SharedState
-            )
+            state_type = {
+                SOLUTION_GRAPH: SolutionState,
+                DOMAIN_GRAPH: DomainState,
+                COMM_GRAPH: Board,
+                REVISION_GRAPH: RevisionBoard,
+            }.get(config.graph_version, SharedState)
             state = (
                 state_type.model_validate(task.progress[STATE_KEY])
                 if STATE_KEY in task.progress
@@ -800,15 +807,29 @@ def execution_for(
             else:
                 _authorized(session, task_id, runnable=runnable)
 
+    solution_step = 0
+
     def run_tool(expert, call, target=None, *, retrieved_only=False):
+        nonlocal solution_step
+
         def invoke(session, actor_id, current):
             manifest = (
                 read_manifest(session, actor_id, current.project_codes, current.data_batch_id)
                 if current.data_batch_id and (config.mode == "legacy" or expert == "assets")
                 else None
             )
-            args = (session, actor_id, request, manifest, expert, call)
-            if config.graph_version == DOMAIN_GRAPH and call.tool in EXTRA_TOOLS:
+            tool_request = request
+            if (
+                config.graph_version == REVISION_GRAPH
+                and state.revising
+                and call.tool == "knowledge"
+            ):
+                tool_request = request.model_copy(update={"card": project_card(request.card)})
+            args = (session, actor_id, tool_request, manifest, expert, call)
+            if (
+                config.graph_version in {DOMAIN_GRAPH, COMM_GRAPH, REVISION_GRAPH}
+                and call.tool in EXTRA_TOOLS
+            ):
                 return execute_domain_tool(*args)
             if target:
                 return execute_tool(*args, target=target, **options)
@@ -818,6 +839,14 @@ def execution_for(
 
         if durable:
             number = 0 if config.mode == "collaborative" else run.next_round - 1
+            if config.graph_version == REVISION_GRAPH and state.revising:
+                number = state.round_number
+            elif config.graph_version in {COMM_GRAPH, REVISION_GRAPH}:
+                if expert == "solutions":
+                    number = solution_step
+                    solution_step += 1
+                elif target:
+                    number = state.round_number
             return durable.call(expert, call, target, number, invoke)
         try:
             with session_scope() as session:
@@ -828,7 +857,7 @@ def execution_for(
         except SQLAlchemyError:
             return unavailable("failed", "工具执行失败")
 
-    if config.graph_version in {SOLUTION_GRAPH, DOMAIN_GRAPH}:
+    if config.graph_version in {SOLUTION_GRAPH, DOMAIN_GRAPH, COMM_GRAPH, REVISION_GRAPH}:
         if use_model and not durable:
             raise ValueError("方案决策需要持久化调用台账")
         solutions = SolutionRun(
@@ -838,13 +867,18 @@ def execution_for(
             if use_model
             else None,
         )
-        if config.graph_version == DOMAIN_GRAPH:
-            return DomainRun(
+        if config.graph_version in {DOMAIN_GRAPH, COMM_GRAPH, REVISION_GRAPH}:
+            domains = DomainRun(
                 solutions,
                 _asset_calls(request.card, all_projects=True),
                 run_tool,
                 MAX_TOOLS_PER_EXPERT,
             )
+            if config.graph_version == REVISION_GRAPH:
+                return RevisionRun(domains, state, durable.inputs if durable else {})
+            if config.graph_version == COMM_GRAPH:
+                return CollaborationRun(domains, state, durable.inputs if durable else {})
+            return domains
         return solutions
 
     def publish_progress(result):

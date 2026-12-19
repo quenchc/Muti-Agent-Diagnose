@@ -36,8 +36,8 @@ function RowLinks({ numbers, fit }: { numbers: string[]; fit: SolutionFit }) {
   })}</span>;
 }
 
-export function SolutionFitMatrix({ fit, version, recheck, onReadClause }: {
-  fit: SolutionFit; version: number; recheck: () => Promise<void>; onReadClause?: (url: string) => void;
+export function SolutionFitMatrix({ fit, version, recheck, onReadClause, revised }: {
+  fit: SolutionFit; version: number; revised?: boolean; recheck: () => Promise<void>; onReadClause?: (url: string) => void;
 }) {
   const article = useRef<HTMLElement>(null);
   const [printing, setPrinting] = useState(false);
@@ -66,7 +66,7 @@ export function SolutionFitMatrix({ fit, version, recheck, onReadClause }: {
 
   return <section ref={article} className="surface solution-fit" aria-labelledby="solution-fit-heading">
     <header className="fit-header">
-      <h2 id="solution-fit-heading">方案适配矩阵 <small>报告 V{version}</small></h2>
+      <h2 id="solution-fit-heading">方案适配矩阵 <small>{revised && '聚合候选 V2 · '}报告 V{version}</small></h2>
       <button type="button" className="fit-print" disabled={printing} onClick={() => void print()}>打印适配矩阵</button>
     </header>
     {error && <p className="fit-print" role="alert">{error}</p>}

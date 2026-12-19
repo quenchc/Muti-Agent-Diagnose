@@ -160,7 +160,8 @@ async def _stream(token, task_id, cursor):
                 yield _frame("cursor", {}, sequence)
             else:
                 sent_evidence = sent_evidence or bool(payload.get("evidence"))
-                yield _frame("progress", payload | {"created_at": at}, sequence)
+                name = "revision" if payload.get("kind") == "revision" else "progress"
+                yield _frame(name, payload | {"created_at": at}, sequence)
             cursor = sequence
             prefer_event = False
             continue

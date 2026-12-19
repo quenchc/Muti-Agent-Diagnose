@@ -49,7 +49,7 @@ def _canonical_sha256(payload: Any) -> str:
 def _collect_clause_keys_from_sections(sections: dict[str, Any]) -> set[tuple[UUID, str]]:
     keys: set[tuple[UUID, str]] = set()
     # 1) source_resolutions & governance
-    for section_name in ("source_resolutions", "governance"):
+    for section_name in ("source_resolutions", "governance", "revision_comparison"):
         if section_name in sections:
             access._collect_section_clause_keys(sections[section_name], keys)
     # 2) solution_fit evidence

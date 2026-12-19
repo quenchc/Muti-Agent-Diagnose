@@ -26,6 +26,8 @@ CONFIG_KEY = "_execution_profile"
 STATE_KEY = "_collaboration"
 SOLUTION_GRAPH = "collaborative-solutions-v1"
 DOMAIN_GRAPH = "collaborative-domains-v1"
+REVISION_GRAPH = "collaborative-revisions-v1"
+COMM_GRAPH = "collaborative-messages-v1"
 Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$")]
 Version = Annotated[int, Field(strict=True, ge=1)]
 StateVersion = Annotated[int, Field(strict=True, ge=1, le=1)]
@@ -40,6 +42,8 @@ class Profile(Strict):
         "collaborative-mock-v1",
         "collaborative-solutions-v1",
         "collaborative-domains-v1",
+        "collaborative-messages-v1",
+        "collaborative-revisions-v1",
     ]
 
     @model_validator(mode="after")
@@ -49,12 +53,16 @@ class Profile(Strict):
         return self
 
 
-def new_profile(mode: str, *, solutions=False, domains=False) -> Profile:
+def new_profile(
+    mode: str, *, solutions=False, domains=False, communication=False, revisions=False
+) -> Profile:
     graph = "legacy-v1"
     if mode == "collaborative":
         graph = "collaborative-mock-v1"
         if solutions:
             graph = DOMAIN_GRAPH if domains else SOLUTION_GRAPH
+            if domains and communication:
+                graph = REVISION_GRAPH if revisions else COMM_GRAPH
     return Profile(
         mode=mode,
         state_version=1,
@@ -221,6 +229,8 @@ def action_for(
     _refs(request, action.evidence_refs, evidence, card.project_codes)
     if msg := action.message:
         _message(request, msg, evidence)
+        if msg.type in {"CONFLICT", "REVISION"} and not msg.evidence_refs:
+            raise ValueError("冲突或修订必须引用来源")
         if msg.sender != expert:
             raise ValueError("不能代表其他专家发送消息")
     if call := action.call:

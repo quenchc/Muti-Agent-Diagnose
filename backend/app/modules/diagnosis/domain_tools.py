@@ -20,6 +20,11 @@ KEYS = ("source_system", "source_project_no")
 EXTRA_TOOLS = {"metadata", "mapping", "aggregate"}
 
 
+def mapping_fields(asset):
+    required = [*KEYS, "project_id"]
+    return {asset: required, MAPPING: [*required, "verification_status", "verification_ref"]}
+
+
 class MetadataCall(Strict):
     tool: Literal["metadata"] = "metadata"
     asset: AssetCode
@@ -129,11 +134,8 @@ def inspect_asset(session, actor, manifest, call):
         mapping = manifest["assets"][MAPPING]
         if not dependencies or dependencies.get(MAPPING) != mapping["version"]:
             return incomplete("源资产与映射版本不匹配，不能跨版本混算")
-        required_fields = (*KEYS, "project_id")
-        mapping_fields = (*required_fields, "verification_status", "verification_ref")
-        batch_tools.require_batch_fields(
-            session, actor, manifest, {asset: required_fields, MAPPING: mapping_fields}
-        )
+        fields = mapping_fields(asset)
+        batch_tools.require_batch_fields(session, actor, manifest, fields)
         if any(
             not set(projects) <= set(manifest["assets"][name]["complete_projects"])
             for name in (asset, MAPPING)
@@ -147,7 +149,7 @@ def inspect_asset(session, actor, manifest, call):
             return incomplete(
                 "部分项目缺少必需编码，分母待确认" if required else "分母为空，覆盖率不适用"
             )
-        data = coverage(required, _rows(session, manifest, MAPPING, mapping_fields))
+        data = coverage(required, _rows(session, manifest, MAPPING, fields[MAPPING]))
         data["mapping_version"] = mapping["version"]
         if data["matched"] != data["required"]:
             return ToolResult(

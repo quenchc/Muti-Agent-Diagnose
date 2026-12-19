@@ -23,6 +23,7 @@ export type Snapshot = Task & {
   evidence_through: number;
   visible_evidence_keys: string[];
   progress: {
+    timeline?: string[];
     experts?: Record<string, string>;
     tool?: ProgressEvent;
     lookup?: ProgressEvent;
@@ -157,8 +158,10 @@ export function useDiagnosisProgress(accountId: string, taskId: string) {
         }));
       } else if (value.id !== undefined && Number.isSafeInteger(value.id) && value.id > cursor) {
         const sequence = value.id;
-        const data: unknown = JSON.parse(value.data);
-        if (value.name === 'progress') {
+        const data: unknown = value.name === 'progress' || value.name === 'gap' ? JSON.parse(value.data) : null;
+        // The snapshot owns the revision timeline so a revoked report leaves no history copy.
+        if (value.name === 'progress' && data && typeof data === 'object' && 'kind' in data &&
+          ['submitted', 'status', 'expert', 'tool', 'lookup', 'retry', 'clarification', 'report'].includes(String(data.kind))) {
           update((old) => ({
             ...old, events: [...old.events, { sequence, value: data as ProgressEvent }],
           }));

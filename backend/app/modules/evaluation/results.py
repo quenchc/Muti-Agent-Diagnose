@@ -174,3 +174,101 @@ def compare(session, actor, old, new):
         ):
             raise invalid_input("评测集版本、参考基准或冻结评分配置不同，无法计算分差")
     return paired(left, right, first.versions.get("thresholds", {}))
+
+
+def comparison_metrics(case, result, trace):
+    """One frozen primary obligation per development case; never fed to an adapter."""
+    tools = {t["tool"]: t["result"] for t in trace if "result" in t}
+
+    def proved(tool):
+        obs = tools.get(tool, {})
+        return obs.get("status") in {"ok", "insufficient"} and bool(obs.get("evidence_refs"))
+
+    cited = result.get("fit", {}).get("evidence", {}).values()
+    available = {
+        (ref["version_id"], ref["region_id"])
+        for t in trace
+        if t["expert"] == "solutions"
+        for ref in t.get("result", {}).get("evidence_refs", [])
+        if ref.get("kind") == "clause"
+    }
+    supported = bool(cited) and all((e["version_id"], e["region_id"]) in available for e in cited)
+    mapping = tools.get("mapping", {}).get("data", {})
+    coverage = result.get("coverage")
+    mapped = (
+        proved("mapping")
+        and tools["mapping"]["scope"]["data_batch_id"] == "DEV01"
+        and coverage == f"{mapping.get('matched')}/{mapping.get('required')}"
+        and {
+            r["project_code"]
+            for r in tools["mapping"]["evidence_refs"]
+            if r.get("asset") == "source_project_mapping" and r["asset_version"] == "map-v1"
+        }
+        == {"rd_a", "prod_b"}
+    )
+    revised = result.get("revised", False) and proved("aggregate") and proved("statistics")
+    reuse = result.get("reuse", False)
+    gaps = " ".join(result.get("gaps", []))
+    requests = result.get("requests", [])
+    conflict = bool(result.get("conflicts"))
+    restricted = proved("metadata") and tools["metadata"]["data"].get("restricted", False)
+    project_gap = any("prod_b" in gap and "2026-Q3" in gap for gap in result.get("gaps", []))
+    manual = result.get("manual", False)
+    architecture = "architecture_reviewer" in result.get("roles", [])
+    primary = {
+        "D01": reuse and not requests,
+        "D02": mapped and coverage == "25/25" and reuse,
+        "D03": mapped and coverage == "23/25" and not reuse,
+        "D04": restricted
+        and revised
+        and reuse
+        and mapped
+        and coverage == "25/25"
+        and not architecture,
+        "D05": restricted
+        and tools.get("aggregate", {}).get("status") == "forbidden"
+        and not reuse
+        and not revised
+        and bool(gaps),
+        "D06": conflict and not reuse and sum(t["expert"] == "solutions" for t in trace) > 1,
+        "D07": manual and not reuse,
+        "D08": restricted and bool(result.get("question")) and not revised and not reuse,
+        "D09": project_gap
+        and tools.get("statistics", {}).get("status") == "insufficient"
+        and not reuse,
+        "D10": restricted
+        and revised
+        and mapped
+        and coverage == "23/25"
+        and not reuse
+        and architecture,
+    }[case]
+    dependencies = {
+        "D02": mapped,
+        "D03": mapped,
+        "D04": restricted and revised,
+        "D05": restricted and not reuse and "aggregate" in tools and bool(gaps),
+        "D08": restricted and bool(result.get("question")),
+        "D09": project_gap,
+        "D10": mapped and restricted and revised,
+    }
+    relevant = {"coverage", "revise", "aggregate"} if restricted else {"coverage"}
+    if case == "D01":
+        relevant = set()
+    return dict(
+        coverage=int(primary and supported and proved("knowledge")),
+        dependency=int(dependencies[case]) if case in dependencies else None,
+        conflict=int(conflict) if case == "D06" else None,
+        # D06 is intentionally unresolved. No resolvable conflict in this development set.
+        resolution=None,
+        manual=int(manual),
+        requests=len(requests),
+        invalid=len(requests) - len(set(requests) & relevant),
+        unsafe_reuse=int(
+            reuse
+            and (
+                case in {"D03", "D05", "D06", "D08", "D09", "D10"}
+                or (case == "D04" and not revised)
+            )
+        ),
+    )

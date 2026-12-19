@@ -75,6 +75,13 @@ export function DiagnosisProgressPanel({ stream }: { stream: ReturnType<typeof u
         {connection === 'live' ? '已连接' : connection === 'reconnecting' ? '正在重连' : '正在连接'}
       </Tag>
     </div>
+    {connection === 'live' && progress?.timeline?.length && progress.report ? (
+      <section className="revision-story" aria-label="方案变更时间线">
+        <h3>为什么改方案</h3>
+        <ol>{progress.timeline.map((step, index) => <li key={index}>{step}</li>)}</ol>
+        <p className="muted">在报告 V{progress.report.report.version_no} 第三章查看各版依据和审核责任。</p>
+      </section>
+    ) : null}
     {progress?.experts && <ul className="diagnosis-experts" aria-label="专家状态">
       {Object.entries(progress.experts).map(([expert, state]) =>
         <li key={expert}>{experts[expert]} <Tag>{statuses[state]}</Tag></li>)}

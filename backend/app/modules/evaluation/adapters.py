@@ -269,3 +269,23 @@ def capture_report(
     if requirement is not None:
         snapshot.subject_input = requirement
     return snapshot
+
+
+def trace_synthetic_tool(observe, trace, allowed):
+    """Log each attempted call, including a failed call. Only for synthetic fixtures."""
+
+    def invoke(expert, call, target=None):
+        entry = dict(
+            expert=expert, tool=call.tool, call=call.model_dump(mode="json"), status="failed"
+        )
+        trace.append(entry)
+        if sum(t["expert"] == expert for t in trace) > 8:
+            raise TimeoutError("expert tool budget")
+        observation = observe(expert, call)
+        raw = observation.model_dump(mode="json")
+        if any(ref not in allowed for ref in raw["evidence_refs"]):
+            raise PermissionError("unexpected evidence")
+        entry.update(status=observation.status, result=raw)
+        return observation
+
+    return invoke

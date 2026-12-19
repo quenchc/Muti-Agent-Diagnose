@@ -247,17 +247,19 @@ def quality(session, actor_id, request, manifest, call: QualityCall):
     )
 
 
+def statistics_period(period):
+    if period.kind == "custom":
+        return CustomPeriod(kind="custom", start=period.start, end=period.end)
+    if period.kind == "month":
+        year, month = period.value.split("-", 1)
+        return Month(kind="month", year=int(year), month=int(month))
+    year, quarter = period.value.split("-Q", 1)
+    return Quarter(kind="quarter", year=int(year), quarter=int(quarter))
+
+
 def statistics(session, actor_id, request, manifest, call: StatisticsCall):
-    period = request.card.period
     try:
-        if period.kind == "custom":
-            bound_period = CustomPeriod(kind="custom", start=period.start, end=period.end)
-        elif period.kind == "month":
-            year, month = period.value.split("-", 1)
-            bound_period = Month(kind="month", year=int(year), month=int(month))
-        else:
-            year, quarter = period.value.split("-Q", 1)
-            bound_period = Quarter(kind="quarter", year=int(year), quarter=int(quarter))
+        bound_period = statistics_period(request.card.period)
     except ValueError:
         return unavailable("insufficient", "确认卡缺少有效的准时交付统计期间")
     data = batch_tools.bound_statistics(

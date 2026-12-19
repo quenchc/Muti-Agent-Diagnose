@@ -457,8 +457,9 @@ function TaskPanel({ task, intake, accountId, onQuestion, onFollowUp }: {
       </Space>
       {error && <Alert title={error} type="error" showIcon />}
     </section>
+    {stream.snapshot?.progress.timeline && <DiagnosisProgressPanel stream={stream} />}
     {report && <ReportVersionPanel key={`${report.report_id}/${report.version_no}`}
       path={`/reports/${report.report_id}/versions/${report.version_no}`} accountId={accountId} onDraft={onFollowUp} />}
-    <DiagnosisProgressPanel stream={stream} />
+    {!stream.snapshot?.progress.timeline && <DiagnosisProgressPanel stream={stream} />}
   </DiagnosisWorkspace>;
 }
