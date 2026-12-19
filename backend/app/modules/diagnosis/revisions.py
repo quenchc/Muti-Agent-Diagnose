@@ -16,10 +16,11 @@ from app.modules.diagnosis.collaboration import (
     coverage_reply,
     submit,
 )
-from app.modules.diagnosis.execution_tools import statistics_period
+from app.modules.diagnosis.domain_agents import RISK_PENDING
+from app.modules.diagnosis.execution_tools import assessed_assets, statistics_period
 from app.modules.diagnosis.execution_types import KnowledgeCall, Observation
-from app.modules.diagnosis.fit_types import SolutionFit
-from app.modules.diagnosis.lookup import MAX_LOOKUP_ROUNDS
+from app.modules.diagnosis.fit_types import FitGap, SolutionFit
+from app.modules.diagnosis.lookup import MAX_LOOKUP_ROUNDS, PERMISSION, REVIEW, policy_targets
 from app.modules.diagnosis.schemas import Strict
 from app.modules.diagnosis.solution_agent import (
     Outcome,
@@ -52,6 +53,7 @@ class Plan(Strict):
 
 
 class RevisionBoard(Board):
+    knowledge_calls: dict[str, Literal["solutions", "compliance"]] = Field(default_factory=dict)
     plans: list[Plan] = Field(default_factory=list, max_length=2)
     revising: bool = False
     question: str | None = None
@@ -85,6 +87,48 @@ def _detail(card):
     return [i for i in card.items if "明细" in i.text] + [
         a for a in card.audiences if a.grain == "record_detail"
     ]
+
+
+def capability_only(card):
+    """No asset checks or operational permissions are being requested."""
+    scope = " ".join([card.goal, card.scope_text, card.audience_context])
+    return (
+        not card.batch_id
+        and not assessed_assets(card)
+        and not card.across_projects
+        and len(card.project_codes) == 1
+        and not card.audiences
+        and not card.multiple_customers
+        and not card.customer_codes
+        and not PERMISSION.search(scope)
+        and not REVIEW.search(scope)
+        and not _detail(card)
+        and not card.needs_quality_check
+        and not card.needs_delivery_rate
+        and not any(item.assets for item in card.items)
+        and not set(card.expected_outputs).intersection({"assets", "preview"})
+        and not any(policy_targets(card))
+    )
+
+
+def constraint_checks(card):
+    checks = []
+    if card.quality.unknowns.strip():
+        checks.append("质量数据用途仍有未确认项：" + card.quality.unknowns)
+    if card.across_projects is None and len(card.project_codes) > 1:
+        checks.append("未确认是否允许跨项目合并，按项目分别核实")
+    text = " ".join(
+        [
+            card.goal,
+            card.scope_text,
+            card.audience_context,
+            *(item.text for item in card.items),
+            *(row.scope for row in card.audiences),
+        ]
+    )
+    if re.search(r"不得|禁止|不允许|不能|仅限|只允许|尚未确认|未知|未经授权|不可|严禁", text):
+        checks.append("需逐项核实原始范围中的限制及未知条件，不得据此扩大授权")
+    return checks
 
 
 def project_card(card):
@@ -152,6 +196,8 @@ def _aggregate(card, checks):
 
 
 class RevisionRun(CollaborationRun):
+    capability_only = staticmethod(capability_only)
+
     def request_mapping(self, diagnosis=None):
         req = self.domains.solutions.request
         b = self.board
@@ -206,14 +252,15 @@ class RevisionRun(CollaborationRun):
             and b.solution.stop in {"sufficient", "insufficient", "no_progress", "duplicate_query"}
         )
 
-    def single_diagnosis(self):
+    def single_diagnosis(self, session):
         """Rebuild from checked evidence after routing, without replaying tools."""
-        from app.modules.diagnosis.execution_types import ExpertResult, RoundResult
+        from app.modules.diagnosis.execution_types import ExpertResult, RoundResult, ToolResult
         from app.modules.diagnosis.lookup import DiagnosisResult
+        from app.modules.diagnosis.models import DiagnosisCall
 
         b = self.board
         req = self.domains.solutions.request
-        return DiagnosisResult(
+        result = DiagnosisResult(
             initial=RoundResult(
                 task_id=req.task_id,
                 requirement_version_id=req.requirement_version_id,
@@ -231,6 +278,26 @@ class RevisionRun(CollaborationRun):
             solution_fit=b.fit,
             lookup=b.lookup,
         )
+        # Only resolve calls recorded by this board, never older attempts on the same task.
+        if not b.knowledge_calls:
+            return result
+        for key, expert in b.knowledge_calls.items():
+            row = session.get(DiagnosisCall, (req.task_id, key))
+            if not row or row.dispatched or row.retry_at:
+                raise ValueError("知识工具调用尚未完成")
+            tool = ToolResult.model_validate(row.result)
+            if not set(tool.scope.project_codes) <= set(req.card.project_codes):
+                raise ValueError("检索项目范围已改变")
+            tool.data = {
+                k: tool.data[k] for k in ("evaluation_inputs", "evaluation_trace") if k in tool.data
+            }
+            entry = result.initial.experts.setdefault(expert, ExpertResult(status=tool.status))
+            entry.tools.append(Observation(tool="knowledge", result=tool))
+        result.report_inputs = [
+            proof.model_dump(mode="json") | {"status": "verified"}
+            for proof in b.fit.evidence.values()
+        ]
+        return result
 
     def governance_facts(self, session, card, diagnosis, *, source_resolutions=None):
         if len(self.board.plans) == 2:
@@ -256,6 +323,25 @@ class RevisionRun(CollaborationRun):
     def initial_domains(self, req, checkpoint):
         result = super().initial_domains(req, checkpoint)
         b = self.board
+        if not req.card.batch_id and (limits := constraint_checks(req.card)):
+            b.domain.gaps.extend(limits)
+            _block(b.fit, *limits)
+        if not b.fit.candidates and not req.card.batch_id:
+            # An empty matrix still leaves each mandatory condition unresolved.
+            b.fit.gaps = [
+                FitGap(
+                    key=part.key,
+                    label=part.label,
+                    status="unknown",
+                    scopes=row.scopes,
+                    numbers=[row.number],
+                    candidates=[],
+                    evidence=[],
+                )
+                for row in b.fit.rows
+                if row.priority == "required"
+                for part in row.conditions
+            ]
         assets = result.diagnosis.initial.experts["assets"].tools
         for obs in assets:
             if obs.tool == "statistics":
@@ -351,8 +437,13 @@ class RevisionRun(CollaborationRun):
         plan.manual_review = report.manual_review
         plan.rule_versions = report.rule_versions
         plan.risk_level = report.risk_level
-        if report.gaps:
-            _block(b.fit, *report.gaps)
+        blockers = report.gaps
+        if capability_only(self.domains.solutions.request.card):
+            blockers = [g for g in blockers if g != RISK_PENDING]
+            if RISK_PENDING in report.gaps and RISK_PENDING not in b.asset_gaps:
+                b.asset_gaps.append(RISK_PENDING)
+        if blockers:
+            _block(b.fit, *blockers)
         plan.fit = b.fit.model_copy(deep=True)
 
     def route(self, req):

@@ -575,9 +575,11 @@ def _perform(execution):
                         task,
                         actor,
                         version,
-                        run.single_diagnosis(),
+                        run.single_diagnosis(session),
                         incomplete=bool(
-                            snapshot.fit.pending_checks or not snapshot.fit.recommendations
+                            snapshot.domain.gaps
+                            or snapshot.fit.pending_checks
+                            or not snapshot.fit.recommendations
                         ),
                         extract=run.governance_facts,
                     )

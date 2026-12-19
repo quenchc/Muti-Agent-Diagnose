@@ -847,6 +847,10 @@ def execution_for(
                     solution_step += 1
                 elif target:
                     number = state.round_number
+            if config.graph_version == REVISION_GRAPH and call.tool == "knowledge":
+                return durable.call(
+                    expert, call, target, number, invoke, knowledge_calls=state.knowledge_calls
+                )
             return durable.call(expert, call, target, number, invoke)
         try:
             with session_scope() as session:

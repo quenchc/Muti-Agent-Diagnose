@@ -39,9 +39,13 @@ def test_single_report_preserves_gaps(workbench, monkeypatch):  # noqa: F811
     monkeypatch.setattr(
         execution,
         "execute_tool",
-        lambda *a, **kw: ToolResult(status="no_result", scope=ToolScope(project_codes=["rd1"])),
+        lambda *a, **kw: ToolResult(
+            status="no_result",
+            scope=ToolScope(project_codes=["rd1"]),
+            data={"evaluation_trace": {}, "evaluation_inputs": []},
+        ),
     )
-    task_id = _submit(workbench[0]["owner"], title="展示字段")
+    task_id = _submit(workbench[0]["owner"], title="展示字段", priority="required")
     monkeypatch.delenv("CXO_AGENT_SINGLE_REPORTS")
     for _ in range(12):
         if not queue.run_next():
@@ -53,6 +57,9 @@ def test_single_report_preserves_gaps(workbench, monkeypatch):  # noqa: F811
         assert task.state == report.diagnosis_status == "incomplete"
         assert "revision_comparison" not in report.sections
         assert report.sections["solution_fit"]["pending_checks"]
+        assert report.evaluation_capture["context"] == []
+        assert len(report.evaluation_capture["retrieval"]) >= 2
+        assert report.sections["solution_fit"]["gaps"][0]["status"] == "unknown"
 
 
 @pytest.mark.parametrize("case", ["D04", "D10"])

@@ -375,6 +375,9 @@ class CollaborationRun:
             consume(board)
             board.phase = "done"
 
+    def capability_only(self, card):
+        return False
+
     def initial_domains(self, req, checkpoint):
         board = self.board
         run = self.domains
@@ -382,13 +385,13 @@ class CollaborationRun:
         query = policy_query(req.card, [], board.fit)
         # Ask about both paths up front since metadata may arrive after policy retrieval.
         query.query += " 字段授权限制 项目级聚合使用条件"
+        technical = self.capability_only(req.card)
+        calls = [c for c in run.calls if not technical or c.tool != "catalog"]
         with ThreadPoolExecutor(max_workers=2) as pool:
             policy_future = pool.submit(run.invoke, "compliance", query)
-            checks, gaps = run_assets(
-                req, run.calls, run.invoke, run.limit, checkpoint, state=board
-            )
+            checks, gaps = run_assets(req, calls, run.invoke, run.limit, checkpoint, state=board)
             policy = policy_future.result()
-        if policy.status != "ok":
+        if policy.status != "ok" and not (technical and policy.status == "no_result"):
             gaps.append(f"制度依据：{policy.status}")
         result = run.conclude(
             Outcome(board.solution.stop, [], board.fit, board), board, checks, gaps, policy

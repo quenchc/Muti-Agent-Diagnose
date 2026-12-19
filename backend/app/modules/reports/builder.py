@@ -571,7 +571,11 @@ def build_structured_snapshot(
     if card.get("audience_context"):
         req_details.append(f"使用者与业务场景：{card['audience_context']}")
     if card.get("project_codes"):
-        scope_kind = "跨项目" if card.get("across_projects") else "单项目"
+        scope_kind = "单项目"
+        if card.get("across_projects"):
+            scope_kind = "跨项目"
+        elif len(card["project_codes"]) > 1:
+            scope_kind = "分项目，未确认合并授权"
         req_details.append(f"项目范围（{scope_kind}）：{'、'.join(card['project_codes'])}")
     if card.get("scope_text"):
         req_details.append(f"范围原话：{card['scope_text']}")
@@ -584,6 +588,8 @@ def build_structured_snapshot(
     if card.get("customer_codes"):
         req_details.append(f"客户范围：{'、'.join(card['customer_codes'])}")
     period = card.get("period") or {}
+    if period.get("value"):
+        req_details.append(f"统计期间：{period['value']}")
     if period.get("start") or period.get("end"):
         req_details.append(
             f"统计期间：{period.get('start') or '未指定'} 至 {period.get('end') or '未指定'}"
@@ -614,7 +620,12 @@ def build_structured_snapshot(
             projects = "、".join(row.get("project_codes") or [])
             aud_lines.append(
                 f"{row.get('audience') or '未命名人群'} · {row.get('scope') or grain_text}"
-                f"（{projects} · {grain_text} · {prio}）"
+                + (
+                    f" · 客户范围：{'、'.join(row['customer_codes'])}"
+                    if row.get("customer_codes")
+                    else ""
+                )
+                + f"（{projects} · {grain_text} · {prio}）"
             )
         if aud_lines:
             ch2_blocks.append(
@@ -688,8 +699,15 @@ def build_structured_snapshot(
             ch3_blocks.append(
                 _block(
                     "ai_analysis",
-                    "可直接复用方案推荐",
-                    summary=f"已基于核实依据识别 {len(recs)} 个推荐复用候选方案。",
+                    "可直接复用方案推荐"
+                    if diagnosis_status == "complete"
+                    else "技术能力匹配建议（待核实）",
+                    summary=f"已基于核实依据识别 {len(recs)} 个推荐复用候选方案。"
+                    + (
+                        ""
+                        if diagnosis_status == "complete"
+                        else "仅限已核实的需求范围，不代表实施批准或数据授权。"
+                    ),
                     details=rec_details,
                     evidence_codes=list(dict.fromkeys(rec_codes)),
                 )
@@ -750,7 +768,7 @@ def build_structured_snapshot(
             for gap in fit_gaps:
                 if not isinstance(gap, dict):
                     continue
-                cands = "、".join(gap.get("candidates") or [])
+                cands = "、".join(gap.get("candidates") or []) or "尚无已核实候选"
                 st = FIT_STATUS_LABELS.get(gap.get("status", ""), gap.get("status", ""))
                 gap_lines.append(f"{cands} · {gap.get('label', '')}：{st}")
                 for ev_id in gap.get("evidence") or []:

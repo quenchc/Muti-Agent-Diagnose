@@ -393,7 +393,7 @@ class DurableExecution:
                 session, task, progress.Retry(attempt=attempt, reason="temporary_failure")
             )
 
-    def call(self, expert, call, target, round_number, execute):
+    def call(self, expert, call, target, round_number, execute, *, knowledge_calls=None):
         domain = expert if call.tool == "knowledge" else call.tool
         if domain in EXTRA_TOOLS:
             domain = "catalog"
@@ -406,6 +406,8 @@ class DurableExecution:
                 self.inputs[domain],
             )
         )
+        if knowledge_calls is not None and key not in knowledge_calls:
+            knowledge_calls[key] = expert
         while True:
             ready = self._prepare_call(key)
             if isinstance(ready, ToolResult):

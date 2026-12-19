@@ -45,6 +45,7 @@ class DomainReport(Strict):
 
 
 MISSING_REVIEWER = "必审负责人缺失"
+RISK_PENDING = "风险规则未完整覆盖，定级待确认"
 
 
 class DomainState(SolutionState):
@@ -180,7 +181,7 @@ def record_governance(report, governance):
         if gap not in report.gaps:
             report.gaps.append(gap)
     if not governance.risk.assessment_complete or not governance.risk.applicable_rule_count:
-        report.gaps.append("风险规则未完整覆盖，定级待确认")
+        report.gaps.append(RISK_PENDING)
     level = governance.risk.overall_level
     report.risk_level = None if report.gaps and level == "low" else level
 
@@ -248,7 +249,9 @@ class DomainRun:
             if not any(hit.target == gap for hit in verified)
         ]
         gaps.extend(f"{gap.number} {gap.scope.project_code} 制度条件待确认" for gap in unresolved)
-        gaps.extend(f"{num} 能力待确认" for num in state.solution.unresolved)
+        # A different candidate's missing feature cannot invalidate a fully proven one.
+        if not result.fit.recommendations:
+            gaps.extend(f"{num} 能力待确认" for num in state.solution.unresolved)
         if result.stop != "sufficient":
             gaps.append("方案依据不足：" + result.stop)
         if gaps:

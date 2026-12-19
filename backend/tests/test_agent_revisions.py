@@ -25,6 +25,42 @@ from app.modules.governance.schemas import ReviewRuleConfig, RuleScope
 from tools.b0 import request, uid
 
 
+@pytest.mark.parametrize("scope,blocked", [("研发复盘", False), ("不得跨项目查看", True)])
+def test_single_capability_preserves_limits(scope, blocked):
+    from app.modules.diagnosis.domain_agents import RISK_PENDING
+    from app.modules.diagnosis.revisions import RevisionBoard, RevisionRun
+    from app.modules.diagnosis.schemas import Card, Item
+
+    req = request("D01", {"required": False})
+    req.card = Card(
+        project_codes=["rd1"],
+        scope_text=scope,
+        expected_outputs=["reuse"],
+        items=[Item(text="系统集成", priority="required")],
+    )
+
+    def invoke(expert, call):
+        assert expert == "compliance"
+        return ToolResult(status="no_result", scope=ToolScope(project_codes=["rd1"]))
+
+    domains = DomainRun(
+        SolutionRun(req, lambda call: observation(req), None), _asset_calls(req.card), invoke, 8
+    )
+    board = RevisionBoard(task_id=req.task_id, requirement_version_id=req.requirement_version_id)
+    run = RevisionRun(domains, board, {})
+    for _ in range(8):
+        if run.run():
+            board.domain.gaps.append(RISK_PENDING)
+            run.record_review()
+        if board.phase == "done":
+            break
+    assert board.phase == "done"
+    assert RISK_PENDING in board.domain.gaps
+    assert bool(board.fit.recommendations) is not blocked
+    assert bool(board.fit.pending_checks) is blocked
+    validate_snapshot(board.fit)
+
+
 def scripted_domains(req, case, calls, mutate=None):
     card = req.card
 
