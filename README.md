@@ -8,6 +8,32 @@ CXO 是一个面向企业 IT 和架构团队的多智能体项目。它让**方�
 
 [快速开始](#快速开始) · [演示与验收](docs/acceptance.md) · [设计与需求](docs/requirements.md) · [部署与运维](docs/operations.md) · [验证记录](docs/B12-交付与维护.md)
 
+## 多 Agent 协作架构
+
+```mermaid
+flowchart TD
+    Card(["用户确认需求卡"]) --> Solution["方案 Agent<br/>匹配系统能力，提出复用方案"]
+    Solution -->|核查数据| Asset["资产 Agent<br/>核对字段权限、项目映射和统计期间"]
+    Solution -->|核查制度| Policy["合规 Agent<br/>核对适用条款、授权边界和必审角色"]
+    Asset -->|数据可用范围| Board["共享证据与核查结果<br/>对照候选方案，识别缺口与冲突"]
+    Policy -->|使用限制与审批要求| Board
+    Board -.->|证据不足，发起补查| Solution
+    Board -->|存在可行备选| Revise["修订方案并复核能力、数据和制度"]
+    Board -->|关键条件待确认| Ask(["请求用户澄清"])
+    Board -->|已有充分依据| Report["诊断报告<br/>技术适配、落地条件、审核路径与证据来源"]
+    Revise -->|复核完成| Report
+    Revise -->|仍需确认| Ask
+
+    classDef agent fill:#e0f2fe,stroke:#0369a1,color:#0c4a6e,stroke-width:2px
+    classDef shared fill:#fef3c7,stroke:#b45309,color:#78350f
+    classDef output fill:#dcfce7,stroke:#15803d,color:#14532d
+    class Solution,Asset,Policy agent
+    class Board shared
+    class Report output
+```
+
+蓝色节点代表三个 Agent。资产与合规核查并行执行，虚线表示补查。可查看[协作编排](backend/app/modules/diagnosis/collaboration.py)和[方案修订](backend/app/modules/diagnosis/revisions.py)的实现。
+
 ## 一个诊断示例
 
 项目经理希望在看板中查看员工级明细。系统说明证明看板支持明细展示，但当前账号只有项目级汇总权限。
