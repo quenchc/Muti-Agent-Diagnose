@@ -1,8 +1,53 @@
-# CXO 企业 AI 诊断智能体
+# CXO · 企业需求诊断与知识问答
 
-面向企业 IT 和架构团队的本地工作台。团队可以查询已发布的制度和系统说明，也可以把业务需求转成可追溯的方案诊断报告，核对已有能力、数据可用性和审核要求。
+[![CI](https://github.com/quenchc/Muti-Agent-Diagnose/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/quenchc/Muti-Agent-Diagnose/actions/workflows/ci.yml)
 
-[部署与运维](docs/operations.md) · [需求与设计](docs/requirements.md) · [演示与验收](docs/acceptance.md) · [持续集成](.github/workflows/ci.yml)
+**一张跨项目交付看板，能否复用现有系统？哪些字段能用，谁可以看，还缺哪些审批？**
+
+CXO 是面向企业 IT、数据和架构团队的本地工作台。它把业务问题整理为可确认的需求卡，在授权范围内检索知识条款、核对资产和审核规则，最终生成带证据、缺口与审核记录的版本化报告。
+
+[快速开始](#快速开始) · [演示与验收](docs/acceptance.md) · [设计与需求](docs/requirements.md) · [部署与运维](docs/operations.md) · [验证记录](docs/B12-交付与维护.md)
+
+## 一个诊断示例
+
+项目经理希望在看板中查看员工级明细。系统说明证明看板支持明细展示，但当前账号只有项目级汇总权限。
+
+| 角色 | 核查内容 | 对方案的影响 |
+| --- | --- | --- |
+| 方案专家 | 将必需项与已审核的能力声明逐条匹配 | 保留有原文依据的技术能力 |
+| 资产专家 | 核对字段可见性、项目映射和统计期间 | 标明不能读取的字段和缺失的数据范围 |
+| 合规专家 | 检查适用制度、授权边界和必审角色 | 明细为必需条件时请求澄清，可协商时核验项目级聚合备选 |
+
+报告分别呈现技术适配和落地条件。即使技术匹配，未确认的数据权限仍会阻止直接复用。审核通过也不会扩大数据权限。以上为合成场景，详见[候选方案修订示例](docs/B5-冲突与修订.md)。
+
+## 系统架构
+
+```mermaid
+flowchart TD
+    UI["React · TypeScript 工作台"] --> API["FastAPI · 身份与项目授权"]
+    API --> QA["知识问答"]
+    API --> Card["确认需求卡"]
+    Card --> Worker["Celery · Redis 任务队列"]
+    Worker --> Graph["诊断编排 · 方案 / 资产 / 合规"]
+    QA --> Search["关键词与向量检索 · RRF 融合 · 重排"]
+    Graph --> Search
+    Graph --> Tools["只读资产工具与治理规则"]
+    Search --> DB[("PostgreSQL · pgvector")]
+    Tools --> DB
+    QA --> Gateway["DeepSeek 网关 · 预算与调用台账"]
+    Graph --> Gateway
+    Graph --> Report["适配矩阵 · 审核 · Web / PDF 报告"]
+    QA --> Eval["冻结评测与逐例复核"]
+    Report --> Eval
+```
+
+- **证据可追溯**。从[检索流水线](backend/app/modules/knowledge/pipeline.py)追踪条款来源、版本和片段位置。项目或字段授权变化后，重新核验报告访问权限。
+- **任务可恢复**。[诊断队列](backend/app/modules/diagnosis/queue.py)保存阶段进度，[调用记录](backend/app/modules/diagnosis/reliability.py)支持恢复已完成的工具操作。模型请求先核价并预留预算。
+- **结果可复核**。[评测模块](backend/app/modules/evaluation)分别记录证据、事实、需求覆盖和行为指标。评分缺失、生成失败和不适用各自统计。
+
+## 当前状态
+
+默认启用原诊断流程。多智能体协作和单候选报告仍处于验证阶段。可在隔离演示环境按[协作模式说明](docs/B12-交付与维护.md#协作模式)开启。已用真实 DeepSeek 对同一批 **60 条问答、30 条诊断**重新生成结果。自动评分进度、未达项和开发版差异见 [B11 回归记录](docs/B11-同集评分回归.md)。该批次复用了历史题目，不能据此推断新样本准确率。
 
 ## 工作流程
 
@@ -14,7 +59,7 @@
 
 ## 快速开始
 
-以下步骤适用于 Windows、Docker Desktop 与 WSL2。准备 Node.js 24 和 Docker Compose。首次构建需要下载镜像、依赖和模型，建议先查看[运行环境](docs/operations.md#运行环境)。运行 Docker 前确认 Docker Desktop 的磁盘映像位于 D 盘。
+以下步骤适用于 Windows、Docker Desktop 与 WSL2。准备 Node.js 24 和 Docker Compose。首次构建需要下载镜像、依赖和模型，建议先查看[运行环境](docs/operations.md#运行环境)。运行 Docker 前确认 Docker Desktop 的磁盘映像位于 D 盘。CPU 配置适合检查基础服务，完整的本地重排需要可用的 CUDA 环境。
 
 在 WSL2 的仓库根目录运行以下命令。示例使用 CPU，如已配置 NVIDIA GPU，请将 `CXO_GPU` 改为 `1`。
 

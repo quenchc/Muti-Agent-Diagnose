@@ -91,11 +91,18 @@ def _estimate(connection):
     ).fetchone()[0]
 
 
+def _check_database_space(connection, target):
+    # pg_database_size may scan many files. Limit the longer timeout to this check,
+    # including when the maintenance connection is in autocommit mode.
+    with connection.transaction():
+        connection.execute("SET LOCAL statement_timeout = '15s'")
+        check_space(target, _estimate(connection))
+
+
 def preflight(data: Path, target: Path) -> Path:
     target = backup_directory(data, target)
     with database_connection() as connection:
-        connection.execute("SET LOCAL statement_timeout = '15s'")
-        check_space(target, _estimate(connection))
+        _check_database_space(connection, target)
     return target
 
 
@@ -286,7 +293,7 @@ def create_backup(data, target, passphrase, hint, wait_seconds):
         window.wait(wait_seconds)
         print(f"Maintenance drain completed in {monotonic() - requested:.2f}s.", flush=True)
         connection = window.connection
-        check_space(target, _estimate(connection))
+        _check_database_space(connection, target)
         started = datetime.now(UTC)
         final = target / f"cxo-{started:%Y%m%dT%H%M%S%fZ}-{uuid4().hex[:12]}.tar.age"
         with _staged(target) as (output, temporary):

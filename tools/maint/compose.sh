@@ -76,4 +76,10 @@ case ${CXO_MODELS:-0} in
   *) echo 'CXO_MODELS must be 0 or 1.' >&2; exit 2 ;;
 esac
 
+case ${CXO_COLLABORATION:-0} in
+  1) files+=(-f compose.collaboration.yaml) ;;
+  0) ;;
+  *) echo 'CXO_COLLABORATION must be 0 or 1.' >&2; exit 2 ;;
+esac
+
 exec docker compose "${files[@]}" "$@"

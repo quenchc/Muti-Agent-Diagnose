@@ -32,6 +32,19 @@ from app.modules.resources.storage import LocalBlobStore
 workbench = resource_fixture
 
 
+def test_space_timeout_is_local_to_size_check(workbench, monkeypatch, tmp_path):
+    def estimate(conn):
+        assert conn.execute("SHOW statement_timeout").fetchone()[0] == "15s"
+        return 1
+
+    monkeypatch.setattr(backup, "_estimate", estimate)
+    with maintenance.maintenance_session() as window:
+        conn = window.connection
+        before = conn.execute("SHOW statement_timeout").fetchone()
+        backup._check_database_space(conn, tmp_path)
+        assert conn.execute("SHOW statement_timeout").fetchone() == before
+
+
 def test_migration_free_maintenance_status_and_drain(workbench, monkeypatch, capsys):
     actors, _, _ = workbench
     owner = actors["owner"]

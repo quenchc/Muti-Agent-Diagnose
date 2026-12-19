@@ -1,0 +1,11 @@
+# Opt-in only. The API records the profile when the user confirms a task.
+services:
+  api:
+    environment:
+      CXO_DIAGNOSIS_MODE: collaborative
+      CXO_SOLUTION_AGENT: "1"
+      CXO_DOMAIN_AGENTS: "1"
+      CXO_AGENT_COLLABORATION: "1"
+      CXO_AGENT_REVISIONS: "1"
+      CXO_AGENT_REPORTS: "1"
+      CXO_AGENT_SINGLE_REPORTS: "1"
