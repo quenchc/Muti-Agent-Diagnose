@@ -1,10 +1,10 @@
-# CXO · 企业需求诊断与知识问答
+# CXO · 多智能体协作诊断系统（Multi-Agent）
 
 [![CI](https://github.com/quenchc/Muti-Agent-Diagnose/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/quenchc/Muti-Agent-Diagnose/actions/workflows/ci.yml)
 
-**一张跨项目交付看板，能否复用现有系统？哪些字段能用，谁可以看，还缺哪些审批？**
+CXO 是一个面向企业 IT 和架构团队的多智能体项目。它让**方案、资产、合规三个 Agent** 协作评估业务需求，帮助团队判断哪些系统可以复用、哪些数据可以使用，以及上线前还需要哪些审批。
 
-CXO 是面向企业 IT、数据和架构团队的本地工作台。它把业务问题整理为可确认的需求卡，在授权范围内检索知识条款、核对资产和审核规则，最终生成带证据、缺口与审核记录的版本化报告。
+在协作模式下，方案 Agent 提出候选方案，资产和合规 Agent 并行核查数据与制度。发现证据缺口或权限冲突时，三个 Agent 会共享核查结果、发起补查，并据此修订方案或请求用户澄清。工作台还支持知识问答，最终报告可追溯到原始条款、数据版本和审核记录。
 
 [快速开始](#快速开始) · [演示与验收](docs/acceptance.md) · [设计与需求](docs/requirements.md) · [部署与运维](docs/operations.md) · [验证记录](docs/B12-交付与维护.md)
 
